@@ -1,0 +1,43 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: idsf-backend
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/idsf}
+    username: ${SPRING_DATASOURCE_USERNAME:}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+idsf:
+  session-cookie:
+    secure: ${IDSF_SESSION_COOKIE_SECURE:true}
+  mfa:
+    encryption-key: ${IDSF_MFA_ENCRYPTION_KEY:}
+  jwt:
+    secret: ${IDSF_JWT_SECRET:}
+    expiration-ms: ${IDSF_JWT_EXPIRATION_MS:28800000}
+  enforcement-enabled: ${IDSF_ENFORCEMENT_ENABLED:false}
+  response-mode: ${IDSF_RESPONSE_MODE:RECOMMENDATION_ONLY}
+  ml-service-url: ${IDSF_ML_SERVICE_URL:http://localhost:8000}
+  qaoa-enabled: ${IDSF_QAOA_ENABLED:false}
+  qaoa-service-url: ${IDSF_QAOA_SERVICE_URL:}
+  query-execution: disabled
+
+logging:
+  level:
+    com.idsf: INFO

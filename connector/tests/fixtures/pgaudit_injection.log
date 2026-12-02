@@ -1,0 +1,1 @@
+2020-10-27 08:02:00.000 UTC [102] app@sampledb LOG: AUDIT: SESSION,3,1,READ,SELECT,TABLE,public.accounts,SELECT * FROM public.accounts WHERE id = '1 OR 1=1 -- private@example.invalid';

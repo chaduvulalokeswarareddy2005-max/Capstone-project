@@ -1,0 +1,29 @@
+services:
+  idsf-test-postgres:
+    image: postgres:16
+    container_name: idsf-test-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: idsf_test
+      POSTGRES_PASSWORD: idsf_synthetic_local_only
+      POSTGRES_DB: idsf_synthetic
+    ports:
+      - "127.0.0.1:15433:5432"
+    command:
+      - postgres
+      - -c
+      - logging_collector=on
+      - -c
+      - log_destination=jsonlog
+      - -c
+      - log_directory=/var/log/postgresql
+      - -c
+      - log_filename=postgresql.json
+      - -c
+      - log_statement=all
+    volumes:
+      - idsf_test_pgdata:/var/lib/postgresql/data
+      - ./postgres-logs:/var/log/postgresql
+
+volumes:
+  idsf_test_pgdata:

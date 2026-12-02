@@ -1,0 +1,1 @@
+{"timestamp":"2020-10-27T08:04:00.000Z","user":"app_reader","dbname":"sampledb","message":"AUDIT: SESSION,4,1,READ,SELECT,TABLE,public.orders,SELECT * FROM public.orders WHERE order_id = 42"}

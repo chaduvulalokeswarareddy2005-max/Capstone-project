@@ -1,0 +1,1 @@
+2020-10-27 08:01:00.000 UTC [101] dba@sampledb LOG: AUDIT: SESSION,2,1,ROLE,GRANT,ROLE,report_reader,GRANT SELECT ON TABLE public.accounts TO report_reader;

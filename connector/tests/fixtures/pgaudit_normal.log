@@ -1,0 +1,1 @@
+2020-10-27 08:00:00.000 UTC [100] analyst@sampledb LOG: AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.accounts,SELECT * FROM public.accounts WHERE email = 'alex@example.invalid' AND account_id = 42;

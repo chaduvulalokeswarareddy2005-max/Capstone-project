@@ -1,0 +1,27 @@
+services:
+  idsf-connector:
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      IDSF_PLATFORM_URL: ${IDSF_PLATFORM_URL:?Set the IDSF HTTPS platform URL}
+      IDSF_ENROLLMENT_TOKEN: ${IDSF_ENROLLMENT_TOKEN:-}
+      IDSF_LOCAL_INGEST_TOKEN: ${IDSF_LOCAL_INGEST_TOKEN:?Set a unique local ingest token}
+      IDSF_STATE_PATH: /var/lib/idsf/connector.sqlite3
+      IDSF_POSTGRES_LOG_PATH: ${IDSF_POSTGRES_LOG_PATH:-}
+      IDSF_POSTGRES_LOG_MOUNT: /var/log/postgres
+      IDSF_POSTGRES_LOG_FORMAT: ${IDSF_POSTGRES_LOG_FORMAT:-pgaudit}
+      IDSF_LOG_POLL_SECONDS: ${IDSF_LOG_POLL_SECONDS:-2}
+    ports:
+      - "127.0.0.1:${IDSF_CONNECTOR_PORT:-8081}:8081"
+    volumes:
+      - connector_state:/var/lib/idsf
+      - ${IDSF_POSTGRES_LOG_DIRECTORY:-./postgres-logs}:/var/log/postgres:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  connector_state:

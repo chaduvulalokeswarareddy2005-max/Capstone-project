@@ -1,0 +1,75 @@
+# Environment, credentials, and secrets
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+**/credentials*.json
+**/secrets*.json
+**/secrets*.yml
+**/secrets*.yaml
+.secrets/
+
+# Datasets and ML artifacts
+datasets/
+**/datasets/
+ml-service/data/
+ml-service/models/*.joblib
+ml-service/models/*.pkl
+*.csv
+*.tsv
+*.parquet
+*.feather
+*.arrow
+*.arff
+*.jsonl
+!connector/tests/fixtures/*.jsonl
+*.pkl
+*.joblib
+*.h5
+*.hdf5
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# Java
+backend/target/
+backend/.mvn/wrapper/maven-wrapper.jar
+
+# Python
+ml-service/.venv/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+connector/.venv/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+
+# Local databases, backups, and runtime logs
+*.sqlite
+*.sqlite3
+*.db
+backups/
+infra/data/
+connector/postgres-logs/
+*.log
+!connector/tests/fixtures/*.log

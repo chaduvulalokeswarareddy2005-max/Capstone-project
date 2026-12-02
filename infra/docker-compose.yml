@@ -1,0 +1,68 @@
+name: idsf-control-plane
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-idsf}
+      POSTGRES_USER: ${POSTGRES_USER:-idsf}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - idsf_pg_data:/var/lib/postgresql/data
+      - ../database/migrations/V1__init.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../database/migrations/V2__tenant_connector_foundation.sql:/docker-entrypoint-initdb.d/02_tenant_connector_foundation.sql:ro
+      - ../database/migrations/V3__authentication_hardening.sql:/docker-entrypoint-initdb.d/03_authentication_hardening.sql:ro
+      - ../database/migrations/V4__postgres_audit_monitoring.sql:/docker-entrypoint-initdb.d/04_postgres_audit_monitoring.sql:ro
+      - ../database/migrations/V5__organization_retention_enforcement.sql:/docker-entrypoint-initdb.d/05_organization_retention_enforcement.sql:ro
+      - ../database/migrations/V6__connector_events_to_monitored_events.sql:/docker-entrypoint-initdb.d/06_connector_events_to_monitored_events.sql:ro
+      - ../database/migrations/V7__deterministic_event_evaluation.sql:/docker-entrypoint-initdb.d/07_deterministic_event_evaluation.sql:ro
+      - ../database/migrations/V8__explicit_insufficient_evidence.sql:/docker-entrypoint-initdb.d/08_explicit_insufficient_evidence.sql:ro
+      - ../database/migrations/V9__query_threat_indicators.sql:/docker-entrypoint-initdb.d/09_query_threat_indicators.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-idsf} -d ${POSTGRES_DB:-idsf}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ../backend
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-idsf}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-idsf}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}
+      IDSF_JWT_SECRET: ${JWT_SECRET:?Set a random JWT_SECRET of at least 32 bytes in .env}
+      IDSF_JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-3600000}
+      IDSF_MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?Set a base64-encoded 32-byte MFA_ENCRYPTION_KEY in .env}
+      IDSF_SESSION_COOKIE_SECURE: "false"
+      IDSF_CORS_ALLOWED_ORIGINS: ${IDSF_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      IDSF_ENFORCEMENT_ENABLED: "false"
+      IDSF_RESPONSE_MODE: RECOMMENDATION_ONLY
+      IDSF_RETENTION_ENFORCEMENT_ENABLED: ${IDSF_RETENTION_ENFORCEMENT_ENABLED:-false}
+      IDSF_RETENTION_DRY_RUN: ${IDSF_RETENTION_DRY_RUN:-true}
+      IDSF_RETENTION_CLEANUP_CRON: ${IDSF_RETENTION_CLEANUP_CRON:-0 30 2 * * *}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8080}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      - backend
+
+volumes:
+  idsf_pg_data:
