@@ -61,6 +61,7 @@ connector/.venv/
 
 # Node
 frontend/node_modules/
+mailer/node_modules/
 frontend/dist/
 frontend/coverage/
 

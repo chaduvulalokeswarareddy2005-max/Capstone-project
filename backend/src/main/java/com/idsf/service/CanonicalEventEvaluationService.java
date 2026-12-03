@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.HttpStatus;
@@ -25,17 +26,23 @@ public class CanonicalEventEvaluationService {
 
     private final JdbcTemplate jdbc;
     private final DeterministicEventEvaluator evaluator;
+    private final ObjectProvider<AlertNotificationService> alertNotifications;
 
-    public CanonicalEventEvaluationService(JdbcTemplate jdbc, DeterministicEventEvaluator evaluator) {
+    public CanonicalEventEvaluationService(
+            JdbcTemplate jdbc,
+            DeterministicEventEvaluator evaluator,
+            ObjectProvider<AlertNotificationService> alertNotifications) {
         this.jdbc = jdbc;
         this.evaluator = evaluator;
+        this.alertNotifications = alertNotifications;
     }
 
     @Transactional
     public void evaluate(UUID sourceEventId, UUID organizationId, UUID databaseId, UUID connectorId) {
         List<EventFacts> events = jdbc.query(
                 """
-                SELECT id, db_role, operation_type, object_type, normalized_query_metadata, asset_sensitivity, query_evidence
+                SELECT id, db_user, db_role, client_addr, source_database, asset_name, operation_type, object_type,
+                       normalized_query_metadata, asset_sensitivity, query_evidence
                 FROM monitored_events
                 WHERE connector_event_id = ?
                   AND organization_id = ?
@@ -44,7 +51,11 @@ public class CanonicalEventEvaluationService {
                 """,
                 (result, row) -> new EventFacts(
                         result.getObject("id", UUID.class),
+                        result.getString("db_user"),
                         result.getString("db_role"),
+                        result.getString("client_addr"),
+                        result.getString("source_database"),
+                        result.getString("asset_name"),
                         result.getString("operation_type"),
                         result.getString("object_type"),
                         result.getString("normalized_query_metadata"),
@@ -112,6 +123,7 @@ public class CanonicalEventEvaluationService {
                 event.id(),
                 EVALUATION_VERSION);
 
+        String decisionRationale = rationale(evaluation);
         UUID responseId = stableId("response", event.id());
         jdbc.update(
                 responseInsertSql(postgres),
@@ -119,11 +131,23 @@ public class CanonicalEventEvaluationService {
                 event.id(),
                 persistedRiskId,
                 evaluation.recommendedAction().name(),
-                rationale(evaluation),
+                decisionRationale,
                 Timestamp.from(Instant.now()),
                 EVALUATION_VERSION,
                 event.id(),
                 EVALUATION_VERSION);
+        alertNotifications.ifAvailable(service -> service.onEventEvaluated(
+                organizationId,
+                event.id(),
+                event.dbUser(),
+                event.dbRole(),
+                event.clientAddr(),
+                event.sourceDatabase(),
+                event.assetName(),
+                event.operationType(),
+                event.normalizedQueryMetadata(),
+                decisionRationale,
+                evaluation));
     }
 
     private @NonNull String detectionInsertSql(boolean postgres) {
@@ -195,7 +219,11 @@ public class CanonicalEventEvaluationService {
 
     private record EventFacts(
             UUID id,
+            String dbUser,
             String dbRole,
+            String clientAddr,
+            String sourceDatabase,
+            String assetName,
             String operationType,
             String objectType,
             String normalizedQueryMetadata,

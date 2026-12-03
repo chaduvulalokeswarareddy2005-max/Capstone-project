@@ -11,6 +11,7 @@ const ICONS: Record<string, string> = {
   logout: "M15 7V4H4v16h11v-3m-4-5h10m-3-3 3 3-3 3",
   check: "M5 12l4 4 10-10",
   plug: "M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-10 0V8zm5 9v4",
+  bell: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0",
 };
 
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -87,6 +88,15 @@ export const THREAT_CLASSES = ["SQL_INJECTION", "NOSQL_INJECTION", "PRIVILEGE_AB
 export const THREAT_COLOR: Record<string, string> = {
   SQL_INJECTION: "#ff4d6d", NOSQL_INJECTION: "#c084fc", PRIVILEGE_ABUSE: "#fb923c", ABNORMAL_QUERY: "#fbbf24", BENIGN: "#34d399", UNKNOWN: "#5f6c96",
 };
+export function threatPriority(threat: string | null): number {
+  switch (threat) {
+    case "SQL_INJECTION": return 0;
+    case "NOSQL_INJECTION": return 1;
+    case "PRIVILEGE_ABUSE": return 2;
+    case "ABNORMAL_QUERY": return 3;
+    default: return 4;
+  }
+}
 export function ThreatBadge({ threat }: { threat: string | null }) {
   return <span className={`badge ${threatTone(threat)}`}>{threat ?? "NOT EVALUATED"}</span>;
 }

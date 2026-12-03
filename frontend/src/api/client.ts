@@ -57,6 +57,7 @@ export type EventSummary = {
   modelVersion: string | null;
   recommendedAction: string | null;
   executed: boolean;
+  blocked?: boolean;
 };
 
 export type EventDetail = EventSummary & {
@@ -144,4 +145,58 @@ export type MonitoredDatabase = {
   state: string;
   retentionDays: number;
   createdAt: string;
+};
+
+export type AlertSettings = {
+  organizationId: string;
+  configured: boolean;
+  alertEmail: string;
+  mobileNumber: string;
+  emailEnabled: boolean;
+  smsEnabled: boolean;
+  whatsappEnabled: boolean;
+  mediumDelayMinutes: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  providers: {
+    emailLive: boolean;
+    smsLive: boolean;
+    whatsappLive: boolean;
+  };
+};
+
+export type AlertNotification = {
+  id: string;
+  eventId: string | null;
+  threatClass: string;
+  riskBand: string;
+  riskScore: number;
+  channel: "EMAIL" | "SMS" | "WHATSAPP";
+  recipient: string;
+  dispatchMode: "IMMEDIATE" | "DELAYED_5M";
+  status: "PENDING" | "SENT" | "SIMULATED" | "FAILED";
+  scheduledFor: string;
+  sentAt: string | null;
+  subject: string | null;
+  summary: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+};
+
+export type BlockRule = {
+  id: string;
+  targetType: "USER" | "IP";
+  targetValue: string;
+  reason: string | null;
+  blockedBy: string;
+  active: boolean;
+  createdAt: string;
+  unblockedAt: string | null;
+  unblockedBy: string | null;
+};
+
+export type BlocklistResponse = {
+  items: BlockRule[];
+  pgHbaRules: string[];
+  sqlRevokeStatements: string[];
 };

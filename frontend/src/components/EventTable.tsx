@@ -21,7 +21,11 @@ export function EventTable({ rows, compact = false }: { rows: EventSummary[]; co
             <tr key={row.id} className="link-row" tabIndex={0} onClick={() => navigate(`/events/${row.id}`)}
               onKeyDown={(event) => { if (event.key === "Enter") navigate(`/events/${row.id}`); }}>
               <td>{formatTime(row.eventTime)}</td>
-              <td>{row.dbUser}<span className="sub">{row.dbRole}</span></td>
+              <td>
+                {row.dbUser}
+                {row.blocked ? <span className="badge crit" style={{ marginLeft: 6 }}>Blocked</span> : null}
+                <span className="sub">{row.dbRole}</span>
+              </td>
               {compact ? null : <td>{row.sourceDatabase}</td>}
               <td className="mono">{row.assetName}</td>
               <td>{row.operationType ?? "—"}</td>

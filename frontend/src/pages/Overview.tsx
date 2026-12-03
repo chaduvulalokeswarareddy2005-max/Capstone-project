@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { api, type Connector, type EventSummary } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { EventTable } from "../components/EventTable";
-import { BAND_COLOR, BandBadge, ErrorNote, Icon, Loading, Meter, PageHeader, THREAT_CLASSES, THREAT_COLOR, ThreatBadge, formatTime, timeAgo, titleCase, useLoad } from "../components/ui";
+import { BAND_COLOR, BandBadge, ErrorNote, Icon, Loading, Meter, PageHeader, THREAT_CLASSES, THREAT_COLOR, ThreatBadge, formatTime, threatPriority, timeAgo, titleCase, useLoad } from "../components/ui";
 
 type Snapshot = { events: EventSummary[]; alerts: EventSummary[]; connectors: Connector[] };
 
@@ -48,7 +48,12 @@ export function OverviewPage() {
   const { events, alerts, connectors } = data;
   const elevated = alerts.filter((event) => event.riskBand === "HIGH" || event.riskBand === "CRITICAL");
   const healthy = connectors.filter((connector) => connector.healthStatus === "MONITORING" || connector.healthStatus === "CONNECTED");
-  const priority = [...alerts].sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0) || b.eventTime.localeCompare(a.eventTime)).slice(0, 5);
+  const priority = [...alerts]
+    .sort((a, b) =>
+      threatPriority(a.threatClass) - threatPriority(b.threatClass)
+      || (b.riskScore ?? 0) - (a.riskScore ?? 0)
+      || b.eventTime.localeCompare(a.eventTime))
+    .slice(0, 5);
   const counts = events.reduce<Record<string, number>>((acc, event) => {
     const key = event.threatClass ?? "UNKNOWN";
     acc[key] = (acc[key] ?? 0) + 1;
@@ -91,12 +96,13 @@ export function OverviewPage() {
                     <div className="t">{event.operationType} · {event.assetName}</div>
                     <div className="faint">{event.dbUser} · {timeAgo(event.eventTime)}</div>
                   </div>
+                  <ThreatBadge threat={event.threatClass} />
                   <BandBadge band={event.riskBand} />
                 </Link>
               ))}
             </div>
           )}
-          <p className="faint" style={{ marginTop: 10, fontSize: 12 }}>Ranked by risk score, then recency.</p>
+          <p className="faint" style={{ marginTop: 10, fontSize: 12 }}>Ranked by threat priority (SQLi / NoSQLi / Privilege &gt; Abnormal), risk score, then recency.</p>
         </div>
       </div>
 

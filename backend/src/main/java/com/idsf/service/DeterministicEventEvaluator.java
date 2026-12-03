@@ -111,8 +111,8 @@ public class DeterministicEventEvaluator {
                     : "No injection, privilege or abnormal-query indicator matched this query; it is treated as normal activity.";
         } else {
             List<ThreatIndicator> ranked = indicators.stream()
-                    .sorted(Comparator.comparingDouble(ThreatIndicator::confidence).reversed()
-                            .thenComparing(item -> classPriority(item.threatClass())))
+                    .sorted(Comparator.comparingInt((ThreatIndicator item) -> classPriority(item.threatClass()))
+                            .thenComparing(Comparator.comparingDouble(ThreatIndicator::confidence).reversed()))
                     .toList();
             ThreatIndicator top = ranked.getFirst();
             threatClass = top.threatClass();
@@ -133,8 +133,14 @@ public class DeterministicEventEvaluator {
         double evidenceConfidence = Math.max(ruleScore, anomalyScore);
         double roleFactor = roleFactor(role);
         double sensitivityFactor = assetSensitivity == null ? 0.5 : clamp(assetSensitivity.doubleValue());
-        double impactFactor = Math.max(impactFactor(operation, false), classImpact(threatClass, indicators));
+        double impactFactor = threatClass == ThreatClass.ABNORMAL_QUERY
+                ? Math.min(0.60, Math.max(impactFactor(operation, false), classImpact(threatClass, indicators)))
+                : Math.max(impactFactor(operation, false), classImpact(threatClass, indicators));
         double riskScore = ScoringConstants.riskScore(roleFactor, evidenceConfidence, sensitivityFactor, impactFactor);
+        if (threatClass == ThreatClass.ABNORMAL_QUERY) {
+            // Keep ABNORMAL_QUERY in Medium-to-High (strictly below Critical) so SQLi/NoSQLi/Privilege Abuse lead.
+            riskScore = Math.min(riskScore, 0.72);
+        }
         RiskBand riskBand = riskBandForScore(riskScore);
         RecommendedAction action = ResponsePolicyEngine.recommend(threatClass, BigDecimal.valueOf(riskScore));
         return new Evaluation(
@@ -143,11 +149,14 @@ public class DeterministicEventEvaluator {
                 impactFactor, riskScore, riskBand, action);
     }
 
-    private static int classPriority(ThreatClass threatClass) {
+    public static int classPriority(ThreatClass threatClass) {
+        if (threatClass == null) {
+            return 4;
+        }
         return switch (threatClass) {
-            case PRIVILEGE_ABUSE -> 0;
-            case SQL_INJECTION -> 1;
-            case NOSQL_INJECTION -> 2;
+            case SQL_INJECTION -> 0;
+            case NOSQL_INJECTION -> 1;
+            case PRIVILEGE_ABUSE -> 2;
             case ABNORMAL_QUERY -> 3;
             default -> 4;
         };
@@ -155,15 +164,22 @@ public class DeterministicEventEvaluator {
 
     private static double classImpact(ThreatClass threatClass, Set<ThreatIndicator> indicators) {
         if (indicators.contains(ThreatIndicator.STACKED_DESTRUCTIVE)
-                || indicators.contains(ThreatIndicator.FILE_OR_PROGRAM_ACCESS)
-                || indicators.contains(ThreatIndicator.DESTRUCTIVE_OPERATION)) {
+                || indicators.contains(ThreatIndicator.FILE_OR_PROGRAM_ACCESS)) {
             return 1.0;
         }
         return switch (threatClass) {
-            case PRIVILEGE_ABUSE -> 1.0;
-            case SQL_INJECTION -> 0.9;
-            case NOSQL_INJECTION -> 0.8;
-            case ABNORMAL_QUERY -> 0.6;
+            case SQL_INJECTION -> 1.0;
+            case NOSQL_INJECTION -> 0.95;
+            case PRIVILEGE_ABUSE -> 0.95;
+            case ABNORMAL_QUERY -> (indicators.contains(ThreatIndicator.SYSTEM_CATALOG_ACCESS)
+                    || indicators.contains(ThreatIndicator.COMPLEX_QUERY)
+                    || indicators.contains(ThreatIndicator.BULK_READ))
+                    && !indicators.contains(ThreatIndicator.DESTRUCTIVE_OPERATION)
+                    && !indicators.contains(ThreatIndicator.MASS_MODIFICATION)
+                    && !indicators.contains(ThreatIndicator.CREDENTIAL_ACCESS)
+                    && !indicators.contains(ThreatIndicator.ROLE_MISMATCH)
+                    ? 0.35
+                    : 0.55;
             default -> 0.0;
         };
     }

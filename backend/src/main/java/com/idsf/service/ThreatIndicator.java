@@ -12,29 +12,29 @@ public enum ThreatIndicator {
     // PRIVILEGE_ABUSE
     PRIVILEGE_CHANGE("PRIVILEGE_ROLE_CHANGE", ThreatClass.PRIVILEGE_ABUSE, 0.90,
             "A GRANT or REVOKE changes privileges"),
-    ROLE_ESCALATION("PRIVILEGE_ROLE_ESCALATION", ThreatClass.PRIVILEGE_ABUSE, 0.90,
+    ROLE_ESCALATION("PRIVILEGE_ROLE_ESCALATION", ThreatClass.PRIVILEGE_ABUSE, 0.92,
             "A role or session was elevated (SUPERUSER/CREATEROLE, SET ROLE, ALTER SYSTEM or default privileges)"),
 
     // SQL_INJECTION
-    TAUTOLOGY("SQLI_TAUTOLOGY", ThreatClass.SQL_INJECTION, 0.90,
+    TAUTOLOGY("SQLI_TAUTOLOGY", ThreatClass.SQL_INJECTION, 0.92,
             "An always-true condition (for example OR 1=1) alters the query logic"),
-    UNION_SELECT("SQLI_UNION_SELECT", ThreatClass.SQL_INJECTION, 0.75,
+    UNION_SELECT("SQLI_UNION_SELECT", ThreatClass.SQL_INJECTION, 0.85,
             "A UNION SELECT is appended to the query"),
-    STACKED_QUERY("SQLI_STACKED_QUERY", ThreatClass.SQL_INJECTION, 0.65,
+    STACKED_QUERY("SQLI_STACKED_QUERY", ThreatClass.SQL_INJECTION, 0.80,
             "Multiple statements were submitted in one query string"),
-    STACKED_DESTRUCTIVE("SQLI_STACKED_DESTRUCTIVE", ThreatClass.SQL_INJECTION, 0.90,
+    STACKED_DESTRUCTIVE("SQLI_STACKED_DESTRUCTIVE", ThreatClass.SQL_INJECTION, 0.95,
             "A destructive or modifying statement is chained after another statement"),
-    TIME_BASED("SQLI_TIME_BASED", ThreatClass.SQL_INJECTION, 0.85,
+    TIME_BASED("SQLI_TIME_BASED", ThreatClass.SQL_INJECTION, 0.88,
             "A delay function (pg_sleep) is characteristic of blind SQL injection"),
-    FILE_OR_PROGRAM_ACCESS("SQLI_FILE_OR_PROGRAM", ThreatClass.SQL_INJECTION, 0.90,
+    FILE_OR_PROGRAM_ACCESS("SQLI_FILE_OR_PROGRAM", ThreatClass.SQL_INJECTION, 0.95,
             "The query reads files, runs a program or opens an external connection"),
-    COMMENT_INJECTION("SQLI_COMMENT_TRUNCATION", ThreatClass.SQL_INJECTION, 0.80,
+    COMMENT_INJECTION("SQLI_COMMENT_TRUNCATION", ThreatClass.SQL_INJECTION, 0.85,
             "A quote followed by a comment marker truncates the rest of the query"),
 
     // NOSQL_INJECTION
-    NOSQL_OPERATOR("NOSQL_OPERATOR_INJECTION", ThreatClass.NOSQL_INJECTION, 0.85,
+    NOSQL_OPERATOR("NOSQL_OPERATOR_INJECTION", ThreatClass.NOSQL_INJECTION, 0.90,
             "A NoSQL query operator such as $ne, $gt, $regex or $where appears in the input"),
-    NOSQL_JAVASCRIPT("NOSQL_JAVASCRIPT_INJECTION", ThreatClass.NOSQL_INJECTION, 0.85,
+    NOSQL_JAVASCRIPT("NOSQL_JAVASCRIPT_INJECTION", ThreatClass.NOSQL_INJECTION, 0.92,
             "Server-side JavaScript or a collection command is embedded in the query"),
 
     // ABNORMAL_QUERY
@@ -42,15 +42,15 @@ public enum ThreatIndicator {
             "A destructive DROP or TRUNCATE operation"),
     MASS_MODIFICATION("ABNORMAL_MASS_MODIFICATION", ThreatClass.ABNORMAL_QUERY, 0.70,
             "An UPDATE or DELETE without a WHERE clause affects every row"),
-    CREDENTIAL_ACCESS("ABNORMAL_CREDENTIAL_ACCESS", ThreatClass.ABNORMAL_QUERY, 0.85,
+    CREDENTIAL_ACCESS("ABNORMAL_CREDENTIAL_ACCESS", ThreatClass.ABNORMAL_QUERY, 0.80,
             "The query reads password or credential catalogs"),
-    SYSTEM_CATALOG_ACCESS("ABNORMAL_SYSTEM_CATALOG", ThreatClass.ABNORMAL_QUERY, 0.65,
+    SYSTEM_CATALOG_ACCESS("ABNORMAL_SYSTEM_CATALOG", ThreatClass.ABNORMAL_QUERY, 0.60,
             "The query inspects system catalogs, which is typical of reconnaissance"),
-    ROLE_MISMATCH("ABNORMAL_ROLE_MISMATCH", ThreatClass.ABNORMAL_QUERY, 0.80,
+    ROLE_MISMATCH("ABNORMAL_ROLE_MISMATCH", ThreatClass.ABNORMAL_QUERY, 0.75,
             "A read-only role attempted a write or schema-changing operation"),
-    COMPLEX_QUERY("ABNORMAL_COMPLEX_QUERY", ThreatClass.ABNORMAL_QUERY, 0.60,
+    COMPLEX_QUERY("ABNORMAL_COMPLEX_QUERY", ThreatClass.ABNORMAL_QUERY, 0.55,
             "The query is unusually long or has an unusual number of OR conditions or joins"),
-    BULK_READ("ABNORMAL_BULK_READ", ThreatClass.ABNORMAL_QUERY, 0.55,
+    BULK_READ("ABNORMAL_BULK_READ", ThreatClass.ABNORMAL_QUERY, 0.50,
             "An unfiltered SELECT * could export an entire table");
 
     private final String ruleId;

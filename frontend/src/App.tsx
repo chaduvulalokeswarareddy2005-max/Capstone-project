@@ -3,6 +3,7 @@ import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { Loading } from "./components/ui";
 import { AlertsPage } from "./pages/Alerts";
+import { AlertSettingsPage } from "./pages/AlertSettings";
 import { AuditPage } from "./pages/Audit";
 import { DatabasesPage } from "./pages/Databases";
 import { DataRetentionPage } from "./pages/DataRetention";
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="alerts" element={<AlertsPage />} />
         <Route path="databases" element={<DatabasesPage />} />
         <Route path="audit" element={<AuditPage />} />
+        <Route path="settings/alerts" element={<AlertSettingsPage />} />
         <Route path="settings/data-retention" element={<DataRetentionPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/overview" replace />} />

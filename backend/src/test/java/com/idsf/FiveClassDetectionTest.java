@@ -1,8 +1,10 @@
 package com.idsf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.idsf.entity.EvidenceSufficiency;
+import com.idsf.entity.RiskBand;
 import com.idsf.entity.ThreatClass;
 import com.idsf.service.DeterministicEventEvaluator;
 import com.idsf.service.ThreatIndicator;
@@ -68,5 +70,34 @@ class FiveClassDetectionTest {
         var evaluation = evaluator.evaluate("x", null, null, "", null, Set.of());
         assertEquals(ThreatClass.UNKNOWN, evaluation.threatClass());
         assertEquals(EvidenceSufficiency.INSUFFICIENT, evaluation.evidenceSufficiency());
+    }
+
+    @Test
+    void sqlAndNosqlAndPrivilegeOutrankAbnormalQueriesWhichStayMediumToHigh() {
+        var sqli = evaluator.evaluate("app_user", "SELECT", "TABLE",
+                "SELECT * FROM users WHERE username = ? OR ? = ?", new BigDecimal("0.5"), Set.of());
+        var nosqli = evaluator.evaluate("app_user", "SELECT", "TABLE",
+                "SELECT * FROM logs WHERE doc @> ?", new BigDecimal("0.5"), Set.of(ThreatIndicator.NOSQL_OPERATOR));
+        var priv = evaluator.evaluate("app_user", "ALTER", "ROLE",
+                "ALTER ROLE intern_user SUPERUSER", new BigDecimal("0.5"), Set.of());
+        var abnormalTruncate = evaluator.evaluate("dba_admin", "TRUNCATE", "TABLE",
+                "TRUNCATE TABLE staging_import", new BigDecimal("0.5"), Set.of());
+        var abnormalCatalog = evaluator.evaluate("app_user", "SELECT", "TABLE",
+                "SELECT table_name FROM information_schema.columns", new BigDecimal("0.5"), Set.of());
+
+        assertTrue(sqli.riskBand() == RiskBand.HIGH || sqli.riskBand() == RiskBand.CRITICAL);
+        assertTrue(nosqli.riskBand() == RiskBand.HIGH || nosqli.riskBand() == RiskBand.CRITICAL);
+        assertTrue(priv.riskBand() == RiskBand.HIGH || priv.riskBand() == RiskBand.CRITICAL);
+        assertTrue(abnormalTruncate.riskBand() == RiskBand.MEDIUM || abnormalTruncate.riskBand() == RiskBand.HIGH);
+        assertTrue(abnormalCatalog.riskBand() == RiskBand.MEDIUM || abnormalCatalog.riskBand() == RiskBand.HIGH);
+        assertTrue(sqli.riskScore() > abnormalTruncate.riskScore());
+        assertTrue(nosqli.riskScore() > abnormalTruncate.riskScore());
+        assertTrue(priv.riskScore() > abnormalTruncate.riskScore());
+        assertTrue(DeterministicEventEvaluator.classPriority(ThreatClass.SQL_INJECTION)
+                < DeterministicEventEvaluator.classPriority(ThreatClass.NOSQL_INJECTION));
+        assertTrue(DeterministicEventEvaluator.classPriority(ThreatClass.NOSQL_INJECTION)
+                < DeterministicEventEvaluator.classPriority(ThreatClass.PRIVILEGE_ABUSE));
+        assertTrue(DeterministicEventEvaluator.classPriority(ThreatClass.PRIVILEGE_ABUSE)
+                < DeterministicEventEvaluator.classPriority(ThreatClass.ABNORMAL_QUERY));
     }
 }

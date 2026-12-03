@@ -9,6 +9,7 @@ const NAV = [
   { to: "/alerts", label: "Alerts", icon: "alerts" },
   { to: "/databases", label: "Databases", icon: "database" },
   { to: "/audit", label: "Audit log", icon: "audit" },
+  { to: "/settings/alerts", label: "Alerting & blocks", icon: "bell" },
   { to: "/settings/data-retention", label: "Data retention", icon: "retention" },
 ];
 

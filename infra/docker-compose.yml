@@ -20,6 +20,7 @@ services:
       - ../database/migrations/V7__deterministic_event_evaluation.sql:/docker-entrypoint-initdb.d/07_deterministic_event_evaluation.sql:ro
       - ../database/migrations/V8__explicit_insufficient_evidence.sql:/docker-entrypoint-initdb.d/08_explicit_insufficient_evidence.sql:ro
       - ../database/migrations/V9__query_threat_indicators.sql:/docker-entrypoint-initdb.d/09_query_threat_indicators.sql:ro
+      - ../database/migrations/V10__alerts_notifications_and_blocklist.sql:/docker-entrypoint-initdb.d/10_alerts_notifications_and_blocklist.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-idsf} -d ${POSTGRES_DB:-idsf}"]
       interval: 5s
@@ -43,16 +44,52 @@ services:
       IDSF_RETENTION_ENFORCEMENT_ENABLED: ${IDSF_RETENTION_ENFORCEMENT_ENABLED:-false}
       IDSF_RETENTION_DRY_RUN: ${IDSF_RETENTION_DRY_RUN:-true}
       IDSF_RETENTION_CLEANUP_CRON: ${IDSF_RETENTION_CLEANUP_CRON:-0 30 2 * * *}
+      IDSF_ALERT_MAIL_ENABLED: ${IDSF_ALERT_MAIL_ENABLED:-false}
+      IDSF_ALERT_MAIL_FROM: ${SMTP_FROM:-${IDSF_ALERT_MAIL_FROM:-}}
+      IDSF_MAILER_URL: http://mailer:8090
+      IDSF_MAILER_SHARED_TOKEN: ${MAILER_SHARED_TOKEN:-}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.office365.com}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: ${SPRING_MAIL_SMTP_AUTH:-true}
+      SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: ${SPRING_MAIL_STARTTLS:-true}
+      IDSF_ALERT_TWILIO_ACCOUNT_SID: ${IDSF_ALERT_TWILIO_ACCOUNT_SID:-}
+      IDSF_ALERT_TWILIO_AUTH_TOKEN: ${IDSF_ALERT_TWILIO_AUTH_TOKEN:-}
+      IDSF_ALERT_TWILIO_SMS_FROM: ${IDSF_ALERT_TWILIO_SMS_FROM:-}
+      IDSF_ALERT_TWILIO_WHATSAPP_FROM: ${IDSF_ALERT_TWILIO_WHATSAPP_FROM:-}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     depends_on:
       postgres:
+        condition: service_healthy
+      mailer:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/health"]
       interval: 10s
       timeout: 5s
       retries: 12
+
+  mailer:
+    build:
+      context: ../mailer
+    environment:
+      MAILER_PORT: "8090"
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-${SMTP_USER:-}}
+      MAILER_SHARED_TOKEN: ${MAILER_SHARED_TOKEN:-}
+    ports:
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   frontend:
     build:

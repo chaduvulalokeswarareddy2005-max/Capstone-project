@@ -28,10 +28,20 @@ public record EventSummaryDto(
         String detectionExplanation,
         String modelVersion,
         String recommendedAction,
-        boolean executed) {
+        boolean executed,
+        boolean blocked) {
 
     public static EventSummaryDto from(
             MonitoredEvent event, DetectionResult detection, RiskAssessment risk, ResponseDecision decision) {
+        return from(event, detection, risk, decision, false);
+    }
+
+    public static EventSummaryDto from(
+            MonitoredEvent event,
+            DetectionResult detection,
+            RiskAssessment risk,
+            ResponseDecision decision,
+            boolean blocked) {
         return new EventSummaryDto(
                 event.getId(),
                 event.getEventTime(),
@@ -52,6 +62,7 @@ public record EventSummaryDto(
                 detection == null ? null : detection.getExplanation(),
                 detection == null ? null : detection.getModelVersion(),
                 decision == null ? null : decision.getRecommendedAction().name(),
-                decision != null && decision.isExecuted());
+                decision != null && decision.isExecuted(),
+                blocked);
     }
 }

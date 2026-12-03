@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, type EventDetail } from "../api/client";
+import { useAuth } from "../auth/AuthContext";
 import { BAND_COLOR, BandBadge, ErrorNote, Loading, Meter, PageHeader, ThreatBadge, formatTime, titleCase, useLoad } from "../components/ui";
 
 const FACTORS: Array<{ key: "roleFactor" | "ruleConfidenceFactor" | "assetSensitivityFactor" | "impactFactor"; label: string; weight: number }> = [
@@ -11,7 +13,36 @@ const FACTORS: Array<{ key: "roleFactor" | "ruleConfidenceFactor" | "assetSensit
 
 export function EventDetailPage() {
   const { id } = useParams();
-  const { data: event, error, loading } = useLoad(() => api<EventDetail>(`/api/events/${id}`), [id]);
+  const { organizations, activeOrganizationId } = useAuth();
+  const organization = organizations.find((item) => item.organizationId === activeOrganizationId);
+  const isAdmin = organization?.role === "OWNER" || organization?.role === "ADMIN";
+  const { data: event, error, loading, reload } = useLoad(() => api<EventDetail>(`/api/events/${id}`), [id]);
+  const [blockMessage, setBlockMessage] = useState("");
+  const [blockError, setBlockError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function blockTarget(targetType: "USER" | "IP", targetValue: string) {
+    if (!activeOrganizationId || !targetValue) return;
+    setBusy(true);
+    setBlockError("");
+    setBlockMessage("");
+    try {
+      await api(`/api/organizations/${activeOrganizationId}/blocklist`, {
+        method: "POST",
+        body: JSON.stringify({
+          targetType,
+          targetValue,
+          reason: `Blocked from event ${event?.detectionRuleId ?? id}`,
+        }),
+      });
+      setBlockMessage(`${targetType === "USER" ? "User" : "IP"} "${targetValue}" added to organization blocklist.`);
+      reload();
+    } catch (reason) {
+      setBlockError(reason instanceof Error ? reason.message : "Could not add block rule.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (loading && !event) return <Loading />;
   if (!event) return <ErrorNote message={error || "Event not found or backend unavailable."} />;
@@ -23,6 +54,8 @@ export function EventDetailPage() {
       <PageHeader title={`${event.operationType ?? "Event"} on ${event.assetName}`} subtitle={`${formatTime(event.eventTime)} · ${event.sourceDatabase}`}>
         <Link to="/events" className="btn ghost" style={{ textDecoration: "none" }}>Back to events</Link>
       </PageHeader>
+      {blockError ? <ErrorNote message={blockError} /> : null}
+      {blockMessage ? <div className="notice ok" role="status">{blockMessage}</div> : null}
 
       <div className="grid grid-2">
         <div className="card">
@@ -75,7 +108,7 @@ export function EventDetailPage() {
         <div className="card">
           <h3>Context</h3>
           <dl className="kv">
-            <dt>Actor</dt><dd>{event.dbUser} ({event.dbRole})</dd>
+            <dt>Actor</dt><dd>{event.dbUser} ({event.dbRole}) {event.blocked ? <span className="badge crit" style={{ marginLeft: 6 }}>Blocked</span> : null}</dd>
             <dt>Database</dt><dd>{event.sourceDatabase}</dd>
             <dt>Asset</dt><dd className="mono">{event.assetName}</dd>
             <dt>Object type</dt><dd>{event.objectType ?? "—"}</dd>
@@ -83,6 +116,19 @@ export function EventDetailPage() {
             <dt>Client address</dt><dd>{event.clientAddr ?? "—"}</dd>
             <dt>Source event</dt><dd className="mono">{event.sourceEventId ?? "—"}</dd>
           </dl>
+          {isAdmin ? (
+            <div className="row" style={{ marginTop: 14, gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("USER", event.dbUser)}>
+                Block user ({event.dbUser})
+              </button>
+              {event.clientAddr ? (
+                <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("IP", event.clientAddr!)}>
+                  Block IP ({event.clientAddr})
+                </button>
+              ) : null}
+              <Link to="/settings/alerts" className="btn ghost small" style={{ textDecoration: "none" }}>Manage blocklist</Link>
+            </div>
+          ) : null}
         </div>
         <div className="card">
           <h3>Normalized query</h3>

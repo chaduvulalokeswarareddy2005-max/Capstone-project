@@ -1,0 +1,13 @@
+{
+  "name": "idsf-mailer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nodemailer SMTP alert delivery microservice for IDSF",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
+}

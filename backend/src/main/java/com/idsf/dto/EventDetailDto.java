@@ -46,10 +46,20 @@ public record EventDetailDto(
         String recommendedAction,
         boolean enforcementEnabled,
         boolean executed,
-        String rationale) {
+        String rationale,
+        boolean blocked) {
 
     public static EventDetailDto from(
             MonitoredEvent event, DetectionResult detection, RiskAssessment risk, ResponseDecision decision) {
+        return from(event, detection, risk, decision, false);
+    }
+
+    public static EventDetailDto from(
+            MonitoredEvent event,
+            DetectionResult detection,
+            RiskAssessment risk,
+            ResponseDecision decision,
+            boolean blocked) {
         return new EventDetailDto(
                 event.getId(),
                 event.getConnectorEventId(),
@@ -90,6 +100,7 @@ public record EventDetailDto(
                 decision == null ? null : decision.getRecommendedAction().name(),
                 decision != null && decision.isEnforcementEnabled(),
                 decision != null && decision.isExecuted(),
-                decision == null ? null : decision.getRationale());
+                decision == null ? null : decision.getRationale(),
+                blocked);
     }
 }
