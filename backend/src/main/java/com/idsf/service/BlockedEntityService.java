@@ -34,24 +34,50 @@ public class BlockedEntityService {
     }
 
     public Map<String, Object> list(UUID organizationId) {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                """
+        boolean extended = hasExtendedColumns();
+        boolean hasExpiry = hasExpiresAtColumn();
+        String expirySelect = hasExpiry ? ", expires_at AS \"expiresAt\"" : "";
+        String sql = extended
+                ? """
                 SELECT id, target_type AS "targetType", target_value AS "targetValue", reason AS "reason",
                        blocked_by AS "blockedBy", active AS "active", created_at AS "createdAt",
-                       unblocked_at AS "unblockedAt", unblocked_by AS "unblockedBy"
+                       unblocked_at AS "unblockedAt", unblocked_by AS "unblockedBy",
+                       auto_blocked AS "autoBlocked", trigger_count AS "triggerCount"%s
                 FROM blocked_entities
                 WHERE organization_id = ?
                 ORDER BY active DESC, created_at DESC
-                """,
-                organizationId);
+                """.formatted(expirySelect)
+                : """
+                SELECT id, target_type AS "targetType", target_value AS "targetValue", reason AS "reason",
+                       blocked_by AS "blockedBy", active AS "active", created_at AS "createdAt",
+                       unblocked_at AS "unblockedAt", unblocked_by AS "unblockedBy"%s
+                FROM blocked_entities
+                WHERE organization_id = ?
+                ORDER BY active DESC, created_at DESC
+                """.formatted(expirySelect);
+        List<Map<String, Object>> rows = jdbc.queryForList(sql, organizationId);
         List<Map<String, Object>> items = new ArrayList<>();
         List<String> pgHbaRules = new ArrayList<>();
         List<String> sqlRevokeStatements = new ArrayList<>();
+        List<String> queryBlockRules = new ArrayList<>();
+        Instant now = Instant.now();
         for (Map<String, Object> row : rows) {
             Map<String, Object> item = new LinkedHashMap<>(row);
             item.put("id", String.valueOf(row.get("id")));
+            if (!extended) {
+                item.put("autoBlocked", "AUTO_RESPONSE".equals(String.valueOf(row.get("blockedBy"))));
+                item.put("triggerCount", 1);
+            }
+            if (!hasExpiry) {
+                item.put("expiresAt", null);
+            }
+            Instant exp = toInstant(row.get("expiresAt"));
+            boolean expired = exp != null && !exp.isAfter(now);
+            boolean isActive = Boolean.TRUE.equals(row.get("active")) && !expired;
+            item.put("active", isActive);
+            item.put("expired", expired);
             items.add(item);
-            if (Boolean.TRUE.equals(row.get("active"))) {
+            if (isActive) {
                 String type = String.valueOf(row.get("targetType"));
                 String value = String.valueOf(row.get("targetValue"));
                 if ("IP".equals(type)) {
@@ -59,55 +85,121 @@ public class BlockedEntityService {
                     pgHbaRules.add(String.format("host    all    all    %-24s reject    # IDSF blocked IP", cidr));
                 } else if ("USER".equals(type)) {
                     sqlRevokeStatements.add("ALTER ROLE \"" + value.replace("\"", "\"\"") + "\" NOLOGIN;");
+                } else if ("QUERY".equals(type)) {
+                    queryBlockRules.add("BLOCK_QUERY: " + value);
                 }
             }
         }
         return Map.of(
                 "items", items,
                 "pgHbaRules", pgHbaRules,
-                "sqlRevokeStatements", sqlRevokeStatements);
+                "sqlRevokeStatements", sqlRevokeStatements,
+                "queryBlockRules", queryBlockRules);
     }
 
     public Set<String> activeBlockKeys(UUID organizationId) {
         if (organizationId == null) {
             return Set.of();
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT target_type, target_value FROM blocked_entities WHERE organization_id = ? AND active = TRUE",
-                organizationId);
+        String sql = hasExpiresAtColumn()
+                ? """
+                SELECT target_type, target_value FROM blocked_entities
+                WHERE organization_id = ? AND active = TRUE
+                  AND (expires_at IS NULL OR expires_at > ?)
+                """
+                : "SELECT target_type, target_value FROM blocked_entities WHERE organization_id = ? AND active = TRUE";
+        List<Map<String, Object>> rows = hasExpiresAtColumn()
+                ? jdbc.queryForList(sql, organizationId, Timestamp.from(Instant.now()))
+                : jdbc.queryForList(sql, organizationId);
         Set<String> keys = new HashSet<>();
         for (Map<String, Object> row : rows) {
             String type = String.valueOf(row.get("target_type")).toUpperCase(Locale.ROOT);
-            String value = String.valueOf(row.get("target_value")).strip().toLowerCase(Locale.ROOT);
-            keys.add(type + ":" + value);
+            String value = normalizeTargetValue(type, String.valueOf(row.get("target_value")));
+            keys.add(type + ":" + value.toLowerCase(Locale.ROOT));
         }
         return keys;
     }
 
+    public ActiveBlockMatch findActiveMatch(
+            Set<String> activeKeys, String dbUser, String clientAddr, String normalizedQuery) {
+        if (activeKeys == null || activeKeys.isEmpty()) {
+            return null;
+        }
+        if (dbUser != null && activeKeys.contains("USER:" + dbUser.strip().toLowerCase(Locale.ROOT))) {
+            return new ActiveBlockMatch("USER", dbUser.strip());
+        }
+        if (clientAddr != null && activeKeys.contains("IP:" + clientAddr.strip().toLowerCase(Locale.ROOT))) {
+            return new ActiveBlockMatch("IP", clientAddr.strip());
+        }
+        if (normalizedQuery != null && !normalizedQuery.isBlank()) {
+            String normalized = normalizeTargetValue("QUERY", normalizedQuery);
+            if (activeKeys.contains("QUERY:" + normalized.toLowerCase(Locale.ROOT))) {
+                return new ActiveBlockMatch("QUERY", normalized);
+            }
+        }
+        return null;
+    }
+
+    public record ActiveBlockMatch(String targetType, String targetValue) {
+        public String description() {
+            return switch (targetType) {
+                case "USER" -> "user " + targetValue + " is on the blocklist";
+                case "IP" -> "IP " + targetValue + " is on the blocklist";
+                case "QUERY" -> "query pattern is on the blocklist";
+                default -> targetType + " " + targetValue + " is on the blocklist";
+            };
+        }
+    }
+
     public boolean isBlocked(Set<String> activeKeys, String dbUser, String clientAddr) {
+        return isBlocked(activeKeys, dbUser, clientAddr, null);
+    }
+
+    public boolean isBlocked(Set<String> activeKeys, String dbUser, String clientAddr, String normalizedQuery) {
         if (activeKeys == null || activeKeys.isEmpty()) {
             return false;
         }
         if (dbUser != null && activeKeys.contains("USER:" + dbUser.strip().toLowerCase(Locale.ROOT))) {
             return true;
         }
-        return clientAddr != null && activeKeys.contains("IP:" + clientAddr.strip().toLowerCase(Locale.ROOT));
+        if (clientAddr != null && activeKeys.contains("IP:" + clientAddr.strip().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        if (normalizedQuery != null && !normalizedQuery.isBlank()) {
+            String normalized = normalizeTargetValue("QUERY", normalizedQuery).toLowerCase(Locale.ROOT);
+            return activeKeys.contains("QUERY:" + normalized);
+        }
+        return false;
+    }
+
+    public Instant latestUnblockedAt(UUID organizationId, String targetType, String targetValue) {
+        if (organizationId == null || targetValue == null || targetValue.isBlank()) {
+            return null;
+        }
+        String normalizedType = targetType.strip().toUpperCase(Locale.ROOT);
+        String normalizedValue = normalizeTargetValue(normalizedType, targetValue);
+        List<Timestamp> rows = jdbc.query(
+                """
+                SELECT MAX(unblocked_at) AS latest
+                FROM blocked_entities
+                WHERE organization_id = ? AND target_type = ? AND lower(target_value) = lower(?) AND unblocked_at IS NOT NULL
+                """,
+                (rs, rowNum) -> rs.getTimestamp("latest"),
+                organizationId,
+                normalizedType,
+                normalizedValue);
+        if (rows.isEmpty() || rows.getFirst() == null) {
+            return null;
+        }
+        return rows.getFirst().toInstant();
     }
 
     @Transactional
     public Map<String, Object> block(
             UUID organizationId, String targetType, String targetValue, String reason, String actorUsername) {
         String normalizedType = targetType == null ? "" : targetType.strip().toUpperCase(Locale.ROOT);
-        String normalizedValue = targetValue == null ? "" : targetValue.strip();
-        if (!"USER".equals(normalizedType) && !"IP".equals(normalizedType)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Target type must be USER or IP");
-        }
-        if ("USER".equals(normalizedType) && !SAFE_DB_USER.matcher(normalizedValue).matches()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid database username");
-        }
-        if ("IP".equals(normalizedType) && !isValidIpOrCidr(normalizedValue)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid IP address or CIDR");
-        }
+        String normalizedValue = validateAndNormalize(normalizedType, targetValue);
+        deactivateExpiredForOrg(organizationId);
 
         List<Map<String, Object>> existing = jdbc.queryForList(
                 """
@@ -122,24 +214,141 @@ public class BlockedEntityService {
         }
 
         UUID id = UUID.randomUUID();
-        String safeReason = reason == null ? "" : reason.strip();
-        if (safeReason.length() > 450) {
-            safeReason = safeReason.substring(0, 450);
+        String safeReason = safeReason(reason);
+        if (hasExtendedColumns()) {
+            jdbc.update(
+                    """
+                    INSERT INTO blocked_entities
+                        (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at, auto_blocked, trigger_count)
+                    VALUES (?, ?, ?, ?, ?, ?, TRUE, ?, FALSE, 1)
+                    """,
+                    id,
+                    organizationId,
+                    normalizedType,
+                    normalizedValue,
+                    safeReason,
+                    actorUsername,
+                    Timestamp.from(Instant.now()));
+        } else {
+            jdbc.update(
+                    """
+                    INSERT INTO blocked_entities (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, TRUE, ?)
+                    """,
+                    id,
+                    organizationId,
+                    normalizedType,
+                    normalizedValue,
+                    safeReason,
+                    actorUsername,
+                    Timestamp.from(Instant.now()));
         }
-        jdbc.update(
-                """
-                INSERT INTO blocked_entities (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, TRUE, ?)
-                """,
-                id,
-                organizationId,
-                normalizedType,
-                normalizedValue,
-                safeReason.isBlank() ? null : safeReason,
-                actorUsername,
-                Timestamp.from(Instant.now()));
         insertAudit(organizationId, actorUsername, "ENTITY_BLOCKED", id.toString(), normalizedType, normalizedValue);
         return list(organizationId);
+    }
+
+    @Transactional
+    public boolean blockAutomatic(
+            UUID organizationId,
+            String targetType,
+            String targetValue,
+            String reason,
+            UUID sourceEventId,
+            int triggerCount) {
+        return blockAutomatic(organizationId, targetType, targetValue, reason, sourceEventId, triggerCount, null);
+    }
+
+    @Transactional
+    public boolean blockAutomatic(
+            UUID organizationId,
+            String targetType,
+            String targetValue,
+            String reason,
+            UUID sourceEventId,
+            int triggerCount,
+            Instant expiresAt) {
+        if (organizationId == null || targetValue == null || targetValue.isBlank()) {
+            return false;
+        }
+        String normalizedType = targetType == null ? "" : targetType.strip().toUpperCase(Locale.ROOT);
+        String normalizedValue;
+        try {
+            normalizedValue = validateAndNormalize(normalizedType, targetValue);
+        } catch (ResponseStatusException ignored) {
+            return false;
+        }
+        deactivateExpiredForOrg(organizationId);
+
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                """
+                SELECT id FROM blocked_entities
+                WHERE organization_id = ? AND target_type = ? AND lower(target_value) = lower(?) AND active = TRUE
+                """,
+                organizationId,
+                normalizedType,
+                normalizedValue);
+        if (!existing.isEmpty()) {
+            return false;
+        }
+
+        UUID id = UUID.randomUUID();
+        String safeReason = safeReason(reason);
+        boolean hasExtended = hasExtendedColumns();
+        boolean hasExpiry = hasExpiresAtColumn();
+        if (hasExtended && hasExpiry) {
+            jdbc.update(
+                    """
+                    INSERT INTO blocked_entities
+                        (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at,
+                         auto_blocked, trigger_count, source_event_id, expires_at)
+                    VALUES (?, ?, ?, ?, ?, 'AUTO_RESPONSE', TRUE, ?, TRUE, ?, ?, ?)
+                    """,
+                    id,
+                    organizationId,
+                    normalizedType,
+                    normalizedValue,
+                    safeReason,
+                    Timestamp.from(Instant.now()),
+                    Math.max(1, triggerCount),
+                    sourceEventId,
+                    expiresAt == null ? null : Timestamp.from(expiresAt));
+        } else if (hasExtended) {
+            jdbc.update(
+                    """
+                    INSERT INTO blocked_entities
+                        (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at,
+                         auto_blocked, trigger_count, source_event_id)
+                    VALUES (?, ?, ?, ?, ?, 'AUTO_RESPONSE', TRUE, ?, TRUE, ?, ?)
+                    """,
+                    id,
+                    organizationId,
+                    normalizedType,
+                    normalizedValue,
+                    safeReason,
+                    Timestamp.from(Instant.now()),
+                    Math.max(1, triggerCount),
+                    sourceEventId);
+        } else {
+            jdbc.update(
+                    """
+                    INSERT INTO blocked_entities (id, organization_id, target_type, target_value, reason, blocked_by, active, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'AUTO_RESPONSE', TRUE, ?)
+                    """,
+                    id,
+                    organizationId,
+                    normalizedType,
+                    normalizedValue,
+                    safeReason,
+                    Timestamp.from(Instant.now()));
+        }
+        insertAudit(
+                organizationId,
+                "AUTO_RESPONSE",
+                "AUTO_" + normalizedType + "_BLOCKED",
+                id.toString(),
+                normalizedType,
+                normalizedValue);
+        return true;
     }
 
     @Transactional
@@ -178,6 +387,46 @@ public class BlockedEntityService {
         return list(organizationId);
     }
 
+    @Transactional
+    public Map<String, Object> unblockTarget(
+            UUID organizationId, String targetType, String targetValue, String actorUsername) {
+        String normalizedType = targetType == null ? "" : targetType.strip().toUpperCase(Locale.ROOT);
+        String normalizedValue = normalizeTargetValue(normalizedType, targetValue == null ? "" : targetValue);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                """
+                SELECT id FROM blocked_entities
+                WHERE organization_id = ? AND target_type = ? AND lower(target_value) = lower(?) AND active = TRUE
+                """,
+                organizationId,
+                normalizedType,
+                normalizedValue);
+        if (rows.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No active block rule for target");
+        }
+        Instant now = Instant.now();
+        for (Map<String, Object> row : rows) {
+            UUID blockId = UUID.fromString(String.valueOf(row.get("id")));
+            jdbc.update(
+                    """
+                    UPDATE blocked_entities
+                    SET active = FALSE, unblocked_at = ?, unblocked_by = ?
+                    WHERE id = ? AND organization_id = ?
+                    """,
+                    Timestamp.from(now),
+                    actorUsername,
+                    blockId,
+                    organizationId);
+            insertAudit(
+                    organizationId,
+                    actorUsername,
+                    "ENTITY_UNBLOCKED",
+                    blockId.toString(),
+                    normalizedType,
+                    normalizedValue);
+        }
+        return list(organizationId);
+    }
+
     private void insertAudit(
             UUID organizationId,
             String username,
@@ -210,6 +459,79 @@ public class BlockedEntityService {
                 details);
     }
 
+    private String validateAndNormalize(String normalizedType, String targetValue) {
+        String normalizedValue = normalizeTargetValue(normalizedType, targetValue == null ? "" : targetValue);
+        if (!"USER".equals(normalizedType) && !"IP".equals(normalizedType) && !"QUERY".equals(normalizedType)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Target type must be USER, IP, or QUERY");
+        }
+        if ("USER".equals(normalizedType) && !SAFE_DB_USER.matcher(normalizedValue).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid database username");
+        }
+        if ("IP".equals(normalizedType) && !isValidIpOrCidr(normalizedValue)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid IP address or CIDR");
+        }
+        if ("QUERY".equals(normalizedType) && normalizedValue.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Query pattern is required");
+        }
+        return normalizedValue;
+    }
+
+    public static String normalizeTargetValue(String targetType, String value) {
+        if (value == null) {
+            return "";
+        }
+        String stripped = value.strip();
+        if ("QUERY".equalsIgnoreCase(targetType)) {
+            String collapsed = stripped.replaceAll("\\s+", " ");
+            return collapsed.length() > 128 ? collapsed.substring(0, 128) : collapsed;
+        }
+        return stripped;
+    }
+
+    private static String safeReason(String reason) {
+        String safeReason = reason == null ? "" : reason.strip();
+        if (safeReason.length() > 450) {
+            safeReason = safeReason.substring(0, 450);
+        }
+        return safeReason.isBlank() ? null : safeReason;
+    }
+
+    private void deactivateExpiredForOrg(UUID organizationId) {
+        if (!hasExpiresAtColumn()) {
+            return;
+        }
+        jdbc.update(
+                """
+                UPDATE blocked_entities
+                SET active = FALSE
+                WHERE organization_id = ? AND active = TRUE AND expires_at IS NOT NULL AND expires_at <= ?
+                """,
+                organizationId,
+                Timestamp.from(Instant.now()));
+    }
+
+    private boolean hasExtendedColumns() {
+        return hasBlockedEntitiesColumn("auto_blocked");
+    }
+
+    private boolean hasExpiresAtColumn() {
+        return hasBlockedEntitiesColumn("expires_at");
+    }
+
+    private boolean hasBlockedEntitiesColumn(String columnName) {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            var meta = connection.getMetaData();
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "blocked_entities", columnName)) {
+                if (rs.next()) {
+                    return true;
+                }
+            }
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "BLOCKED_ENTITIES", columnName.toUpperCase(Locale.ROOT))) {
+                return rs.next();
+            }
+        }));
+    }
+
     private static boolean isValidIpOrCidr(String value) {
         if (IPV4_OR_CIDR.matcher(value).matches()) {
             return true;
@@ -225,6 +547,22 @@ public class BlockedEntityService {
         } catch (UnknownHostException error) {
             return false;
         }
+    }
+
+    private static Instant toInstant(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof Timestamp ts) {
+            return ts.toInstant();
+        }
+        if (value instanceof java.time.OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        return null;
     }
 
     private static String escapeJson(String value) {

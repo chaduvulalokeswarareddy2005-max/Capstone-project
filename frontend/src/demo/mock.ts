@@ -1,4 +1,4 @@
-import type { AlertNotification, AlertSettings, AuditEntry, BlockRule, Connector, EventDetail, EventSummary, MonitoredDatabase, RetentionPolicy, RetentionPreview } from "../api/client";
+import type { AlertNotification, AlertSettings, AuditEntry, BlockRule, Connector, EventDetail, EventSummary, MonitoredDatabase, ResponsePolicy, RetentionPolicy, RetentionPreview } from "../api/client";
 
 /* Demo-mode data. Enabled only with VITE_DEMO_MODE=true; never used against a real backend. */
 
@@ -76,7 +76,8 @@ function buildEvents(): { summaries: EventSummary[]; details: Map<string, EventD
       threatClass: threat, evidenceSufficiency: sufficiency, riskScore: Number(risk.toFixed(2)), riskBand: band,
       riskBandQualification: threat === "BENIGN" ? "QUALIFIED_NO_INDICATORS" : "QUALIFIED_RULE_MATCH",
       detectionRuleId: template.ruleId, detectionExplanation: template.explanation, modelVersion: "rules-v1",
-      recommendedAction: template.action, executed: false,
+      recommendedAction: template.action, executed: threat !== "BENIGN" && template.action !== "MONITOR" && template.action !== "ALERT_ADMINISTRATOR",
+      rationale: threat === "BENIGN" ? "No threat indicators matched. Continue routine monitoring." : `Response: ${template.action} applied in IDSF.`,
     };
     summaries.push(summary);
     details.set(id, {
@@ -86,8 +87,8 @@ function buildEvents(): { summaries: EventSummary[]; details: Map<string, EventD
       assetSensitivity: template.sensitivity, queryMetadata: template.query, fixtureLabel: null,
       ruleScore, anomalyScore, combinedScore: Number(combined.toFixed(2)),
       roleFactor: role, ruleConfidenceFactor: Math.max(ruleScore, anomalyScore), assetSensitivityFactor: template.sensitivity, impactFactor: template.impact,
-      enforcementEnabled: false,
-      rationale: threat === "BENIGN" ? "No threat indicators matched. Continue routine monitoring." : "Recommendation only. No action was executed; review the evidence and decide whether to act.",
+      enforcementEnabled: summary.executed,
+      rationale: summary.rationale ?? "No threat indicators matched.",
     });
   }
   return { summaries, details };
@@ -129,12 +130,28 @@ let demoNotifications: AlertNotification[] = [
   },
 ];
 let demoBlocks: BlockRule[] = [];
+let demoResponsePolicy: ResponsePolicy = {
+  organizationId: ORG,
+  autoResponseEnabled: true,
+  autoBlockSqlInjection: true,
+  autoBlockNosqlInjection: true,
+  autoRollbackPrivilegeAbuse: true,
+  autoBlockAbnormalHigh: true,
+  queryRepeatThreshold: 2,
+  userRepeatThreshold: 3,
+  ipRepeatThreshold: 3,
+  windowMinutes: 15,
+  updatedBy: "demo.owner",
+  updatedAt: new Date().toISOString(),
+  recentActions: [],
+};
 
 function blocklistPayload() {
   return {
     items: demoBlocks,
     pgHbaRules: demoBlocks.filter((b) => b.active && b.targetType === "IP").map((b) => `host    all    all    ${b.targetValue}/32 reject    # IDSF blocked IP`),
     sqlRevokeStatements: demoBlocks.filter((b) => b.active && b.targetType === "USER").map((b) => `ALTER ROLE "${b.targetValue}" NOLOGIN;`),
+    queryBlockRules: demoBlocks.filter((b) => b.active && b.targetType === "QUERY").map((b) => `BLOCK_QUERY: ${b.targetValue}`),
   };
 }
 
@@ -230,6 +247,30 @@ export async function mockApi<T>(path: string, init: RequestInit = {}): Promise<
     return out(alertSettings);
   }
   if (path.includes("/alert-notifications")) return out(demoNotifications);
+  if (path.endsWith("/response-policy")) {
+    if (method === "PUT") {
+      demoResponsePolicy = {
+        ...demoResponsePolicy,
+        autoResponseEnabled: Boolean(body.autoResponseEnabled),
+        autoBlockSqlInjection: Boolean(body.autoBlockSqlInjection),
+        autoBlockNosqlInjection: Boolean(body.autoBlockNosqlInjection),
+        autoRollbackPrivilegeAbuse: Boolean(body.autoRollbackPrivilegeAbuse),
+        autoBlockAbnormalHigh: Boolean(body.autoBlockAbnormalHigh),
+        queryRepeatThreshold: Number(body.queryRepeatThreshold || 2),
+        userRepeatThreshold: Number(body.userRepeatThreshold || 3),
+        ipRepeatThreshold: Number(body.ipRepeatThreshold || 3),
+        windowMinutes: Number(body.windowMinutes || 15),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return out(demoResponsePolicy);
+  }
+  if (path.endsWith("/blocklist/unblock-target") && method === "POST") {
+    const tType = String(body.targetType || "").toUpperCase();
+    const tVal = String(body.targetValue || "").toLowerCase();
+    demoBlocks = demoBlocks.map((b) => (b.targetType === tType && b.targetValue.toLowerCase() === tVal ? { ...b, active: false, unblockedAt: new Date().toISOString(), unblockedBy: "demo.owner" } : b));
+    return out(blocklistPayload());
+  }
   if (path.includes("/blocklist/")) {
     const blockId = path.split("/").pop() ?? "";
     demoBlocks = demoBlocks.map((b) => (b.id === blockId ? { ...b, active: false, unblockedAt: new Date().toISOString(), unblockedBy: "demo.owner" } : b));
@@ -237,13 +278,16 @@ export async function mockApi<T>(path: string, init: RequestInit = {}): Promise<
   }
   if (path.endsWith("/blocklist")) {
     if (method === "POST") {
+      const rawType = String(body.targetType || "USER").toUpperCase();
+      const tType: BlockRule["targetType"] = rawType === "IP" ? "IP" : rawType === "QUERY" ? "QUERY" : "USER";
       demoBlocks = [{
         id: crypto.randomUUID(),
-        targetType: (String(body.targetType || "USER").toUpperCase() === "IP" ? "IP" : "USER"),
+        targetType: tType,
         targetValue: String(body.targetValue || ""),
         reason: body.reason ? String(body.reason) : null,
         blockedBy: "demo.owner",
         active: true,
+        autoBlocked: false,
         createdAt: new Date().toISOString(),
         unblockedAt: null,
         unblockedBy: null,

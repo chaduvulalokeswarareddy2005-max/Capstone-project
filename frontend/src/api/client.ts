@@ -44,6 +44,7 @@ export type EventSummary = {
   eventTime: string;
   dbUser: string;
   dbRole: string;
+  clientAddr?: string | null;
   sourceDatabase: string;
   assetName: string;
   operationType: string | null;
@@ -58,6 +59,7 @@ export type EventSummary = {
   recommendedAction: string | null;
   executed: boolean;
   blocked?: boolean;
+  rationale?: string | null;
 };
 
 export type EventDetail = EventSummary & {
@@ -173,23 +175,28 @@ export type AlertNotification = {
   riskScore: number;
   channel: "EMAIL" | "SMS" | "WHATSAPP";
   recipient: string;
-  dispatchMode: "IMMEDIATE" | "DELAYED_5M";
-  status: "PENDING" | "SENT" | "SIMULATED" | "FAILED";
+  dispatchMode: "IMMEDIATE" | "DELAYED";
+  status: "PENDING" | "SENT" | "SIMULATED" | "FAILED" | "SUPPRESSED";
   scheduledFor: string;
   sentAt: string | null;
   subject: string | null;
   summary: string | null;
   errorMessage: string | null;
+  suppressedCount?: number;
   createdAt: string;
 };
 
 export type BlockRule = {
   id: string;
-  targetType: "USER" | "IP";
+  targetType: "USER" | "IP" | "QUERY";
   targetValue: string;
   reason: string | null;
   blockedBy: string;
   active: boolean;
+  autoBlocked?: boolean;
+  triggerCount?: number;
+  expiresAt?: string | null;
+  expired?: boolean;
   createdAt: string;
   unblockedAt: string | null;
   unblockedBy: string | null;
@@ -199,4 +206,37 @@ export type BlocklistResponse = {
   items: BlockRule[];
   pgHbaRules: string[];
   sqlRevokeStatements: string[];
+  queryBlockRules?: string[];
+};
+
+export type AutoResponseAction = {
+  id: string;
+  eventId: string | null;
+  threatClass: string;
+  riskBand: string;
+  riskScore: number;
+  actionTaken: string;
+  executed: boolean;
+  dbUser: string;
+  clientAddr: string | null;
+  queryPattern: string | null;
+  autoBlockedTargets: string | null;
+  triggerReason: string;
+  createdAt: string;
+};
+
+export type ResponsePolicy = {
+  organizationId: string;
+  autoResponseEnabled: boolean;
+  autoBlockSqlInjection: boolean;
+  autoBlockNosqlInjection: boolean;
+  autoRollbackPrivilegeAbuse: boolean;
+  autoBlockAbnormalHigh: boolean;
+  queryRepeatThreshold: number;
+  userRepeatThreshold: number;
+  ipRepeatThreshold: number;
+  windowMinutes: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  recentActions: AutoResponseAction[];
 };

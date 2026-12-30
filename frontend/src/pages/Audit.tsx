@@ -9,7 +9,7 @@ export function AuditPage() {
   const [query, setQuery] = useState("");
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return (data ?? []).filter((entry) => !needle || [entry.actorUsername, entry.action, entry.resourceType, entry.resourceId].some((field) => field.toLowerCase().includes(needle)));
+    return (data ?? []).filter((entry) => !needle || [entry.actorUsername, entry.action, entry.resourceType, entry.resourceId, entry.details ?? ""].some((field) => field.toLowerCase().includes(needle)));
   }, [data, query]);
   return (
     <>

@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 
 CLASSES = ["BENIGN", "SQL_INJECTION", "NOSQL_INJECTION", "ABNORMAL_QUERY", "PRIVILEGE_ABUSE"]
+VARIED_ROLES = ["app_user", "dba_admin", "report_ro", "sec_admin", "analyst_ro"]
 
 QUERIES = {
     "BENIGN": [
@@ -40,27 +41,64 @@ QUERIES = {
 }
 
 
+def resolve_identity(default_user: str, query: str, sequence: int, args: argparse.Namespace) -> tuple[str, str]:
+    if args.user:
+        user = args.user
+    elif args.varied_context:
+        if "INSERT INTO ledger" in query:
+            user = "report_ro"
+        else:
+            user = VARIED_ROLES[(sequence - 1) % len(VARIED_ROLES)]
+    elif args.rotate_identities:
+        if default_user.endswith("_ro") or "INSERT INTO ledger" in query:
+            user = f"user_{sequence:02d}_ro"
+        else:
+            user = f"user_{sequence:02d}"
+    else:
+        user = default_user
+
+    if args.client_ip:
+        ip = args.client_ip
+    elif args.rotate_identities:
+        ip = f"10.0.0.{sequence}"
+    else:
+        ip = "10.0.0.5"
+    return user, ip
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("logfile")
     parser.add_argument("--rounds", type=int, default=3, choices=range(1, 5))
     parser.add_argument("--pause", type=int, default=0)
+    parser.add_argument("--rotate-identities", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--user", help="Override db user for every query")
+    parser.add_argument("--client-ip", help="Override client IP (remote_host) for every query")
+    parser.add_argument("--varied-context", action="store_true", help="Vary role names (dba_admin, report_ro, app_user, ...)")
     args = parser.parse_args()
     sequence = 0
     with open(args.logfile, "a", encoding="utf-8") as handle:
         for round_number in range(1, args.rounds + 1):
             print(f"\n=== Round {round_number} ===")
-            print(f"{'#':>3}  {'EXPECTED CLASS':<16} {'USER':<10} QUERY")
+            print(f"{'#':>3}  {'EXPECTED CLASS':<16} {'USER':<12} {'IP':<12} QUERY")
             for name in CLASSES:
-                user, query = QUERIES[name][round_number - 1]
+                default_user, query = QUERIES[name][round_number - 1]
                 sequence += 1
+                user, ip = resolve_identity(default_user, query, sequence, args)
                 stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " UTC"
-                record = {"timestamp": stamp, "user": user, "dbname": "shopdb", "pid": 5000 + sequence,
-                          "session_id": f"test-{int(time.time())}-{sequence:03d}", "remote_host": "10.0.0.5",
-                          "message": "statement: " + query, "statement": query}
+                record = {
+                    "timestamp": stamp,
+                    "user": user,
+                    "dbname": "shopdb",
+                    "pid": 5000 + sequence,
+                    "session_id": f"test-{int(time.time())}-{sequence:03d}",
+                    "remote_host": ip,
+                    "message": "statement: " + query,
+                    "statement": query,
+                }
                 handle.write(json.dumps(record) + "\n")
                 handle.flush()
-                print(f"{sequence:>3}  {name:<16} {user:<10} {query[:70]}")
+                print(f"{sequence:>3}  {name:<16} {user:<12} {ip:<12} {query[:64]}")
             if args.pause and round_number < args.rounds:
                 print(f"... waiting {args.pause}s so you can refresh the dashboard")
                 time.sleep(args.pause)

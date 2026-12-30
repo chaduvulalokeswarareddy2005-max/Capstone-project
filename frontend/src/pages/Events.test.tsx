@@ -6,6 +6,12 @@ import { EventsPage } from "./Events";
 const apiMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../api/client", () => ({ api: apiMock }));
+vi.mock("../auth/AuthContext", () => ({
+  useAuth: () => ({
+    organizations: [{ organizationId: "org-one", name: "Acme", role: "OWNER" }],
+    activeOrganizationId: "org-one",
+  }),
+}));
 
 beforeEach(() => {
   apiMock.mockReset();
@@ -15,6 +21,7 @@ beforeEach(() => {
       eventTime: "2026-03-15T12:34:56Z",
       dbUser: "reporting_ro",
       dbRole: "reporting_ro",
+      clientAddr: "10.0.0.5",
       sourceDatabase: "production-ledger",
       assetName: "public.accounts",
       operationType: "SELECT",
@@ -29,10 +36,32 @@ beforeEach(() => {
       recommendedAction: "MONITOR",
       executed: false,
     },
+    {
+      id: "event-two",
+      eventTime: "2026-03-15T12:35:56Z",
+      dbUser: "repeat_actor",
+      dbRole: "repeat_actor",
+      clientAddr: "10.30.0.99",
+      sourceDatabase: "shopdb",
+      assetName: "customers",
+      operationType: "SELECT",
+      threatClass: "BENIGN",
+      evidenceSufficiency: "NO_INDICATORS_MATCHED",
+      riskScore: 0.23,
+      riskBand: "LOW",
+      riskBandQualification: "QUALIFIED_NO_INDICATORS",
+      detectionRuleId: "NO_THREAT_INDICATORS",
+      detectionExplanation: "No threat indicators matched.",
+      modelVersion: "rules-v1",
+      recommendedAction: "BLOCK_QUERY",
+      executed: true,
+      blocked: true,
+      rationale: "Response: BLOCK_QUERY because user repeat_actor is on the blocklist (class remains BENIGN).",
+    },
   ]);
 });
 
-test("lists events with classification and risk, and filters them", async () => {
+test("lists events with classification, risk, Applied in IDSF badge, blocklist rationale, and filters them", async () => {
   render(
     <MemoryRouter>
       <EventsPage />
@@ -41,9 +70,14 @@ test("lists events with classification and risk, and filters them", async () => 
 
   expect(await screen.findByText("production-ledger")).toBeInTheDocument();
   expect(screen.getByText("UNKNOWN")).toBeInTheDocument();
-  expect(screen.getByText("0.17")).toBeInTheDocument();
-  expect(screen.getByText("Low")).toBeInTheDocument();
-  expect(screen.getByText(/1 of 1 events/i)).toBeInTheDocument();
+  expect(screen.getByText("Applied in IDSF")).toHaveAttribute(
+    "title",
+    "Recorded in the IDSF control plane. Nothing is terminated inside PostgreSQL.",
+  );
+  expect(
+    screen.getByText("Response: BLOCK_QUERY because user repeat_actor is on the blocklist (class remains BENIGN)."),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/2 of 2 events/i)).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Risk level"), { target: { value: "CRITICAL" } });
   expect(await screen.findByText(/no events to show/i)).toBeInTheDocument();

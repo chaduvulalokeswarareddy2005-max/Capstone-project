@@ -56,8 +56,25 @@ public class BlocklistController {
         return blocklist.unblock(organizationId, blockId, authentication.getName());
     }
 
+    @PostMapping("/unblock-target")
+    public Map<String, Object> unblockTarget(
+            @PathVariable UUID organizationId,
+            Authentication authentication,
+            @Valid @RequestBody UnblockTargetRequest request) {
+        tenantAccess.requireRole(organizationId, authentication.getName(), "OWNER", "ADMIN");
+        return blocklist.unblockTarget(
+                organizationId,
+                request.targetType(),
+                request.targetValue(),
+                authentication.getName());
+    }
+
     public record BlockRequest(
             @NotBlank String targetType,
             @NotBlank String targetValue,
             String reason) {}
+
+    public record UnblockTargetRequest(
+            @NotBlank String targetType,
+            @NotBlank String targetValue) {}
 }

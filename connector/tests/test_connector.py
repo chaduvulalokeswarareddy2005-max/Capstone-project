@@ -293,14 +293,27 @@ def test_offline_delivery_preserves_queue_then_replays_and_acknowledges(state_pa
 
 
 def test_remote_platform_requires_https(monkeypatch):
+    monkeypatch.delenv("IDSF_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.setenv("IDSF_PLATFORM_URL", "http://control.example.test")
     with pytest.raises(RuntimeError, match="HTTPS"):
         main._platform_url()
 
 
+def test_remote_platform_allows_http_only_when_explicitly_enabled(monkeypatch):
+    monkeypatch.setenv("IDSF_PLATFORM_URL", "http://control.example.test")
+    monkeypatch.setenv("IDSF_ALLOW_INSECURE_HTTP", "true")
+    assert main._platform_url() == "http://control.example.test"
+    monkeypatch.setenv("IDSF_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(RuntimeError, match="HTTPS"):
+        main._platform_url()
+
+
 def test_local_platform_can_use_http_for_development(monkeypatch):
+    monkeypatch.delenv("IDSF_ALLOW_INSECURE_HTTP", raising=False)
     monkeypatch.setenv("IDSF_PLATFORM_URL", "http://localhost:8080")
     assert main._platform_url() == "http://localhost:8080"
+    monkeypatch.setenv("IDSF_PLATFORM_URL", "http://host.docker.internal:8080")
+    assert main._platform_url() == "http://host.docker.internal:8080"
 
 
 def test_connector_health_guarantees_transport_only(state_path):
@@ -341,3 +354,28 @@ def test_raw_query_indicators_for_nosql_and_comment_injection():
     assert "COMMENT_INJECTION" in truncated.query_evidence.indicators
     clean = parse_record(record("SELECT * FROM users WHERE id = $1 -- lookup"), "jsonlog")
     assert clean.query_evidence.indicators == ()
+
+
+def test_jsonlog_extracts_client_addr_and_ignores_local_socket():
+    import json as _json
+
+    remote = _json.dumps({
+        "timestamp": "2026-12-13 06:00:00.000 UTC",
+        "user": "app_user",
+        "dbname": "shopdb",
+        "remote_host": "10.0.0.5:54321",
+        "session_id": "sess-99",
+        "message": "statement: SELECT * FROM users WHERE id = 1",
+    }).encode()
+    parsed = parse_record(remote, "jsonlog")
+    assert parsed.client_addr == "10.0.0.5"
+    assert parsed.session_id == "sess-99"
+
+    local = _json.dumps({
+        "timestamp": "2026-12-13 06:00:00.000 UTC",
+        "user": "app_user",
+        "dbname": "shopdb",
+        "remote_host": "[local]",
+        "message": "statement: SELECT 1",
+    }).encode()
+    assert parse_record(local, "jsonlog").client_addr is None

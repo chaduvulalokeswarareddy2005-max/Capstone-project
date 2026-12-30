@@ -57,6 +57,12 @@ public class AlertNotification {
     @Column(name = "error_message", length = 500)
     private String errorMessage;
 
+    @Column(name = "cooldown_key", length = 255)
+    private String cooldownKey;
+
+    @Column(name = "suppressed_count", nullable = false)
+    private int suppressedCount = 0;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -186,5 +192,21 @@ public class AlertNotification {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getCooldownKey() {
+        return cooldownKey;
+    }
+
+    public void setCooldownKey(String cooldownKey) {
+        this.cooldownKey = cooldownKey;
+    }
+
+    public int getSuppressedCount() {
+        return suppressedCount;
+    }
+
+    public void setSuppressedCount(int suppressedCount) {
+        this.suppressedCount = suppressedCount;
     }
 }

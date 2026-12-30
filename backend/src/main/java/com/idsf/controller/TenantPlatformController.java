@@ -76,6 +76,7 @@ public class TenantPlatformController {
                     "INSERT INTO organization_memberships (organization_id, user_id, role) VALUES (?, ?, 'OWNER')",
                     organizationId,
                     userId);
+            seedDefaultResponsePolicy(organizationId);
             tenantAudit(organizationId, userId, request.username(), "ORGANIZATION_CREATED", "organization", organizationId);
         } catch (org.springframework.dao.DuplicateKeyException exception) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Username is already registered");
@@ -100,6 +101,25 @@ public class TenantPlatformController {
                 ORDER BY o.name
                 """,
                 auth.getName());
+    }
+
+    private void seedDefaultResponsePolicy(UUID organizationId) {
+        Boolean exists = jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
+            var meta = connection.getMetaData();
+            try (var rs = meta.getTables(connection.getCatalog(), null, "organization_response_policies", new String[]{"TABLE"})) {
+                if (rs.next()) {
+                    return true;
+                }
+            }
+            try (var rs = meta.getTables(connection.getCatalog(), null, "ORGANIZATION_RESPONSE_POLICIES", new String[]{"TABLE"})) {
+                return rs.next();
+            }
+        });
+        if (Boolean.TRUE.equals(exists)) {
+            jdbc.update(
+                    "INSERT INTO organization_response_policies (organization_id) VALUES (?) ON CONFLICT (organization_id) DO NOTHING",
+                    organizationId);
+        }
     }
 
     @PostMapping("/organizations/{organizationId}/invitations")

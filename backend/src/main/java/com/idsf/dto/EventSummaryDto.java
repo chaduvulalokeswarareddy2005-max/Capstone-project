@@ -16,6 +16,7 @@ public record EventSummaryDto(
         Instant eventTime,
         String dbUser,
         String dbRole,
+        String clientAddr,
         String sourceDatabase,
         String assetName,
         String operationType,
@@ -29,7 +30,8 @@ public record EventSummaryDto(
         String modelVersion,
         String recommendedAction,
         boolean executed,
-        boolean blocked) {
+        boolean blocked,
+        String rationale) {
 
     public static EventSummaryDto from(
             MonitoredEvent event, DetectionResult detection, RiskAssessment risk, ResponseDecision decision) {
@@ -47,6 +49,7 @@ public record EventSummaryDto(
                 event.getEventTime(),
                 event.getDbUser(),
                 event.getDbRole(),
+                event.getClientAddr(),
                 event.getSourceDatabase(),
                 event.getAssetName(),
                 event.getOperationType(),
@@ -63,6 +66,7 @@ public record EventSummaryDto(
                 detection == null ? null : detection.getModelVersion(),
                 decision == null ? null : decision.getRecommendedAction().name(),
                 decision != null && decision.isExecuted(),
-                blocked);
+                blocked,
+                decision == null ? null : decision.getRationale());
     }
 }

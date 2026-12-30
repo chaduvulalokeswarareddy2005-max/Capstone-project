@@ -13,7 +13,7 @@ export function EventTable({ rows, compact = false }: { rows: EventSummary[]; co
         <thead>
           <tr>
             <th>Time</th><th>Actor</th>{compact ? null : <th>Database</th>}<th>Asset</th><th>Operation</th><th>Classification</th><th>Risk</th><th>Level</th>
-            {compact ? null : <th>Recommendation</th>}
+            {compact ? null : <th>Response</th>}
           </tr>
         </thead>
         <tbody>
@@ -24,7 +24,7 @@ export function EventTable({ rows, compact = false }: { rows: EventSummary[]; co
               <td>
                 {row.dbUser}
                 {row.blocked ? <span className="badge crit" style={{ marginLeft: 6 }}>Blocked</span> : null}
-                <span className="sub">{row.dbRole}</span>
+                <span className="sub">{row.dbRole}{row.clientAddr ? ` · ${row.clientAddr}` : ""}</span>
               </td>
               {compact ? null : <td>{row.sourceDatabase}</td>}
               <td className="mono">{row.assetName}</td>
@@ -32,7 +32,21 @@ export function EventTable({ rows, compact = false }: { rows: EventSummary[]; co
               <td><ThreatBadge threat={row.threatClass} /></td>
               <td><RiskMeter score={row.riskScore} band={row.riskBand} /></td>
               <td><BandBadge band={row.riskBand} /></td>
-              {compact ? null : <td>{row.recommendedAction ? titleCase(row.recommendedAction) : "—"}</td>}
+              {compact ? null : (
+                <td>
+                  {row.recommendedAction ? titleCase(row.recommendedAction) : "—"}
+                  {row.executed ? (
+                    <span
+                      className="badge ok"
+                      style={{ marginLeft: 6 }}
+                      title="Recorded in the IDSF control plane. Nothing is terminated inside PostgreSQL."
+                    >
+                      Applied in IDSF
+                    </span>
+                  ) : null}
+                  {row.blocked && row.rationale ? <span className="sub">{row.rationale}</span> : null}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

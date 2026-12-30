@@ -53,6 +53,8 @@ class NormalizedAuditEvent:
     normalized_query_metadata: str
     masked_sensitive_values: list[str]
     query_evidence: QueryEvidence = QueryEvidence()
+    client_addr: str | None = None
+    session_id: str | None = None
 
 
 class MalformedAuditRecord(ValueError):
@@ -123,8 +125,11 @@ def _parse_csv_log(text: str, sensitive_identifiers: tuple[str, ...]) -> Normali
     if not query:
         return None
     operation, object_type, object_name = _query_metadata(query)
+    client_addr = _safe_client_addr(row[4] if len(row) > 4 else None)
+    session_id = _safe_session_id(row[3] if len(row) > 3 else None)
     return _make_event(
-        event_time, actor, database_name, operation, object_type, object_name, query, sensitive_identifiers
+        event_time, actor, database_name, operation, object_type, object_name, query, sensitive_identifiers,
+        client_addr=client_addr, session_id=session_id,
     )
 
 
@@ -139,6 +144,8 @@ def _parse_json_log(text: str, sensitive_identifiers: tuple[str, ...]) -> Normal
     actor = record.get("user") or record.get("user_name")
     database_name = record.get("dbname") or record.get("database_name")
     message = str(record.get("message") or "")
+    client_addr = _safe_client_addr(record.get("remote_host") or record.get("client_addr"))
+    session_id = _safe_session_id(record.get("session_id"))
     audit = AUDIT_MESSAGE.search(message)
     if audit:
         fields = _csv_fields(audit.group("payload"))
@@ -146,14 +153,16 @@ def _parse_json_log(text: str, sensitive_identifiers: tuple[str, ...]) -> Normal
             raise MalformedAuditRecord("pgaudit jsonlog payload has an unsupported shape")
         query = fields[7] or record.get("query") or record.get("statement") or ""
         return _make_event(
-            event_time, actor, database_name, fields[4], fields[5], fields[6], str(query), sensitive_identifiers
+            event_time, actor, database_name, fields[4], fields[5], fields[6], str(query), sensitive_identifiers,
+            client_addr=client_addr, session_id=session_id,
         )
     query = record.get("query") or record.get("statement") or _statement_from_message(message)
     if not query:
         return None
     operation, object_type, object_name = _query_metadata(str(query))
     return _make_event(
-        event_time, actor, database_name, operation, object_type, object_name, str(query), sensitive_identifiers
+        event_time, actor, database_name, operation, object_type, object_name, str(query), sensitive_identifiers,
+        client_addr=client_addr, session_id=session_id,
     )
 NOSQL_OPERATOR = re.compile(
     r"""(?ix)
@@ -232,6 +241,8 @@ def _make_event(
     object_name: object,
     query: object,
     sensitive_identifiers: tuple[str, ...] = (),
+    client_addr: str | None = None,
+    session_id: str | None = None,
 ) -> NormalizedAuditEvent:
     if not isinstance(actor, str) or not actor.strip():
         raise MalformedAuditRecord("database actor is missing")
@@ -258,6 +269,8 @@ def _make_event(
         normalized_query_metadata=normalized,
         masked_sensitive_values=["[REDACTED]"] if redacted else [],
         query_evidence=QueryEvidence(**_detect_query_evidence(query, operation_name)),
+        client_addr=client_addr,
+        session_id=session_id,
     )
 
 
@@ -396,3 +409,25 @@ def _safe_label(value: str, maximum: int) -> str:
     if any(ord(character) < 32 or ord(character) == 127 for character in value):
         return "[REDACTED]"
     return value
+
+
+def _safe_client_addr(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or text == "[local]":
+        return None
+    if text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    if len(text) > 64 or not re.fullmatch(r"[A-Za-z0-9.:/_-]+", text):
+        return None
+    return text
+
+
+def _safe_session_id(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 128 or not re.fullmatch(r"[A-Za-z0-9._:-]+", text):
+        return None
+    return text

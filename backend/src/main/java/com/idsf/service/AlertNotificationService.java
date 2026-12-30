@@ -11,19 +11,24 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -55,8 +60,39 @@ public class AlertNotificationService {
     private final String twilioAuthToken;
     private final String twilioSmsFrom;
     private final String twilioWhatsappFrom;
+    private final int cooldownMinutes;
     private final HttpClient httpClient;
 
+    public AlertNotificationService(
+            JdbcTemplate jdbc,
+            ObjectProvider<JavaMailSender> mailSenderProvider,
+            ObjectProvider<BlockedEntityService> blocklistProvider,
+            ObjectProvider<ObjectMapper> objectMapperProvider,
+            boolean mailEnabled,
+            String mailFrom,
+            String mailerUrl,
+            String mailerSharedToken,
+            String twilioAccountSid,
+            String twilioAuthToken,
+            String twilioSmsFrom,
+            String twilioWhatsappFrom) {
+        this(
+                jdbc,
+                mailSenderProvider,
+                blocklistProvider,
+                objectMapperProvider,
+                mailEnabled,
+                mailFrom,
+                mailerUrl,
+                mailerSharedToken,
+                twilioAccountSid,
+                twilioAuthToken,
+                twilioSmsFrom,
+                twilioWhatsappFrom,
+                5);
+    }
+
+    @Autowired
     public AlertNotificationService(
             JdbcTemplate jdbc,
             ObjectProvider<JavaMailSender> mailSenderProvider,
@@ -69,7 +105,8 @@ public class AlertNotificationService {
             @Value("${IDSF_ALERT_TWILIO_ACCOUNT_SID:}") String twilioAccountSid,
             @Value("${IDSF_ALERT_TWILIO_AUTH_TOKEN:}") String twilioAuthToken,
             @Value("${IDSF_ALERT_TWILIO_SMS_FROM:}") String twilioSmsFrom,
-            @Value("${IDSF_ALERT_TWILIO_WHATSAPP_FROM:}") String twilioWhatsappFrom) {
+            @Value("${IDSF_ALERT_TWILIO_WHATSAPP_FROM:}") String twilioWhatsappFrom,
+            @Value("${IDSF_ALERT_COOLDOWN_MINUTES:5}") int cooldownMinutes) {
         this.jdbc = jdbc;
         this.mailSenderProvider = mailSenderProvider;
         this.blocklistProvider = blocklistProvider;
@@ -82,6 +119,7 @@ public class AlertNotificationService {
         this.twilioAuthToken = twilioAuthToken == null ? "" : twilioAuthToken.strip();
         this.twilioSmsFrom = twilioSmsFrom == null ? "" : twilioSmsFrom.strip();
         this.twilioWhatsappFrom = twilioWhatsappFrom == null ? "" : twilioWhatsappFrom.strip();
+        this.cooldownMinutes = Math.max(0, cooldownMinutes);
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     }
 
@@ -119,13 +157,43 @@ public class AlertNotificationService {
             String normalizedQueryMetadata,
             String rationale,
             DeterministicEventEvaluator.Evaluation evaluation) {
+        onEventEvaluated(
+                organizationId,
+                eventId,
+                dbUser,
+                dbRole,
+                clientAddr,
+                sourceDatabase,
+                assetName,
+                operationType,
+                normalizedQueryMetadata,
+                rationale,
+                evaluation,
+                null);
+    }
+
+    public void onEventEvaluated(
+            UUID organizationId,
+            UUID eventId,
+            String dbUser,
+            String dbRole,
+            String clientAddr,
+            String sourceDatabase,
+            String assetName,
+            String operationType,
+            String normalizedQueryMetadata,
+            String rationale,
+            DeterministicEventEvaluator.Evaluation evaluation,
+            AutoResponseService.ResponseOutcome outcome) {
         if (organizationId == null || eventId == null || evaluation == null) {
             return;
         }
-        if (evaluation.evidenceSufficiency() != EvidenceSufficiency.SUPPORTED_RULE_MATCH) {
+        boolean autoExecuted = outcome != null && outcome.executed();
+        if (!autoExecuted && evaluation.evidenceSufficiency() != EvidenceSufficiency.SUPPORTED_RULE_MATCH) {
             return;
         }
-        if (evaluation.riskBand() != RiskBand.CRITICAL
+        if (!autoExecuted
+                && evaluation.riskBand() != RiskBand.CRITICAL
                 && evaluation.riskBand() != RiskBand.HIGH
                 && evaluation.riskBand() != RiskBand.MEDIUM) {
             return;
@@ -142,20 +210,41 @@ public class AlertNotificationService {
             return;
         }
         Map<String, Object> settings = settingsRows.getFirst();
-        boolean immediate = evaluation.riskBand() == RiskBand.CRITICAL || evaluation.riskBand() == RiskBand.HIGH;
+        boolean immediate = autoExecuted
+                || evaluation.riskBand() == RiskBand.CRITICAL
+                || evaluation.riskBand() == RiskBand.HIGH;
         int delayMinutes = settings.get("medium_delay_minutes") == null
                 ? 5
                 : ((Number) settings.get("medium_delay_minutes")).intValue();
         Instant now = Instant.now();
         Instant scheduledFor = immediate ? now : now.plus(delayMinutes, ChronoUnit.MINUTES);
-        String dispatchMode = immediate ? "IMMEDIATE" : "DELAYED_5M";
+        String dispatchMode = immediate ? "IMMEDIATE" : "DELAYED";
 
         BlockedEntityService blocklist = blocklistProvider.getIfAvailable();
-        boolean blocked = blocklist != null
-                && blocklist.isBlocked(blocklist.activeBlockKeys(organizationId), dbUser, clientAddr);
-        String responseTaken = blocked
-                ? "BLOCKED_ON_ORG_BLOCKLIST (" + evaluation.recommendedAction().name() + ")"
+        boolean blocked = (outcome != null && (outcome.alreadyBlocked() || !outcome.autoBlockedTargets().isEmpty()))
+                || (blocklist != null && blocklist.isBlocked(
+                        blocklist.activeBlockKeys(organizationId),
+                        dbUser,
+                        clientAddr,
+                        normalizedQueryMetadata));
+        String actionName = outcome != null
+                ? outcome.actionTaken().name()
                 : evaluation.recommendedAction().name();
+        String responseTaken;
+        if (outcome != null && outcome.executed()) {
+            if (!outcome.autoBlockedTargets().isEmpty()) {
+                responseTaken = actionName + " (Applied in IDSF; Auto-blocked: "
+                        + String.join(", ", outcome.autoBlockedTargets()) + ")";
+            } else if (outcome.alreadyBlocked()) {
+                responseTaken = actionName + " (Applied in IDSF; Active block rule matched)";
+            } else {
+                responseTaken = actionName + " (Applied in IDSF)";
+            }
+        } else if (blocked) {
+            responseTaken = "BLOCKED_ON_ORG_BLOCKLIST (" + actionName + ")";
+        } else {
+            responseTaken = actionName;
+        }
         String querySnippet = normalizedQueryMetadata == null || normalizedQueryMetadata.isBlank()
                 ? "(query metadata unavailable)"
                 : truncate(normalizedQueryMetadata.strip(), 260);
@@ -195,7 +284,50 @@ public class AlertNotificationService {
             return;
         }
         boolean postgres = isPostgresql();
+        boolean hasCooldownCols = hasCooldownColumns();
+        String key = cooldownKey(organizationId, dbUser, ipDisplay, normalizedQueryMetadata);
+        boolean dispatchTriggered = false;
         for (ChannelTarget target : targets) {
+            if ("EMAIL".equals(target.channel()) && cooldownMinutes > 0 && hasCooldownCols) {
+                if (isEmailInCooldown(organizationId, key, now)) {
+                    insertSuppressedNotification(
+                            postgres,
+                            organizationId,
+                            eventId,
+                            evaluation.threatClass().name(),
+                            evaluation.riskBand().name(),
+                            BigDecimal.valueOf(evaluation.riskScore()).setScale(5, RoundingMode.HALF_UP),
+                            target.recipient(),
+                            dispatchMode,
+                            scheduledFor,
+                            subject,
+                            summary,
+                            key);
+                    continue;
+                }
+                int suppressedCount = countSuppressedSinceLastSent(organizationId, key);
+                String emailSummary = suppressedCount > 0
+                        ? summary + "\n" + suppressedCount + " similar alerts suppressed during the previous "
+                                + cooldownMinutes + "-minute cooldown."
+                        : summary;
+                insertPendingNotification(
+                        postgres,
+                        organizationId,
+                        eventId,
+                        evaluation.threatClass().name(),
+                        evaluation.riskBand().name(),
+                        BigDecimal.valueOf(evaluation.riskScore()).setScale(5, RoundingMode.HALF_UP),
+                        target.channel(),
+                        target.recipient(),
+                        dispatchMode,
+                        scheduledFor,
+                        subject,
+                        emailSummary,
+                        key,
+                        suppressedCount);
+                dispatchTriggered = true;
+                continue;
+            }
             insertPendingNotification(
                     postgres,
                     organizationId,
@@ -208,11 +340,87 @@ public class AlertNotificationService {
                     dispatchMode,
                     scheduledFor,
                     subject,
-                    summary);
+                    summary,
+                    null,
+                    0);
+            dispatchTriggered = true;
         }
-        if (immediate) {
+        if (immediate && dispatchTriggered) {
             dispatchDueNotifications();
         }
+    }
+
+    @Transactional
+    public void sendPortalIpBlockAlert(
+            UUID organizationId, String clientIp, String attemptedUsername, int attempts, int windowMinutes) {
+        sendPortalIpBlockAlert(organizationId, clientIp, attemptedUsername, attempts, windowMinutes, null);
+    }
+
+    @Transactional
+    public void sendPortalIpBlockAlert(
+            UUID organizationId,
+            String clientIp,
+            String attemptedUsername,
+            int attempts,
+            int windowMinutes,
+            Instant expiresAt) {
+        if (organizationId == null || clientIp == null || clientIp.isBlank()) {
+            return;
+        }
+        List<Map<String, Object>> settingsRows = jdbc.queryForList(
+                """
+                SELECT alert_email, mobile_number, email_enabled, sms_enabled, whatsapp_enabled
+                FROM organization_alert_settings
+                WHERE organization_id = ?
+                """,
+                organizationId);
+        if (settingsRows.isEmpty()) {
+            return;
+        }
+        List<ChannelTarget> targets = enabledTargets(settingsRows.getFirst());
+        if (targets.isEmpty()) {
+            return;
+        }
+        String expiryNote = expiresAt == null ? "until an administrator unblocks it" : "until " + expiresAt + " (or until unblocked)";
+        String subject = "[IDSF HIGH] IP Temporarily Blocked after Repeated Login Failures (" + safe(clientIp) + ")";
+        String summary = String.format(
+                """
+                IDSF Security Alert (HIGH)
+
+                What happened: Source IP %s failed authentication %d times in %d minutes (last username: "%s").
+                Risk: HIGH (score: 0.72 / 1.00) | Rule: REPEATED_AUTH_FAILURE
+                Response taken: IP_BLOCKED (Applied in IDSF; Auto-blocked IP %s %s)
+                Details: Subsequent portal authentication attempts from %s are rejected (HTTP 403) %s.
+                """,
+                safe(clientIp),
+                attempts,
+                windowMinutes,
+                safe(attemptedUsername),
+                safe(clientIp),
+                expiryNote,
+                safe(clientIp),
+                expiryNote);
+        Instant now = Instant.now();
+        for (ChannelTarget target : targets) {
+            UUID id = UUID.randomUUID();
+            jdbc.update(
+                    """
+                    INSERT INTO alert_notifications (
+                        id, organization_id, event_id, threat_class, risk_band, risk_score,
+                        channel, recipient, dispatch_mode, status, scheduled_for, subject, summary, created_at
+                    )
+                    VALUES (?, ?, NULL, 'AUTH_BRUTE_FORCE', 'HIGH', 0.72000, ?, ?, 'IMMEDIATE', 'PENDING', ?, ?, ?, ?)
+                    """,
+                    id,
+                    organizationId,
+                    target.channel(),
+                    target.recipient(),
+                    Timestamp.from(now),
+                    subject,
+                    summary,
+                    Timestamp.from(now));
+        }
+        dispatchDueNotifications();
     }
 
     @Transactional
@@ -376,6 +584,8 @@ public class AlertNotificationService {
 
     public List<Map<String, Object>> listNotifications(UUID organizationId, int limit) {
         int clamped = Math.max(1, Math.min(limit, 200));
+        boolean hasCooldown = hasCooldownColumns();
+        String extraCols = hasCooldown ? ", suppressed_count AS \"suppressedCount\"" : "";
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
                 SELECT id, event_id AS "eventId", threat_class AS "threatClass", risk_band AS "riskBand",
@@ -383,12 +593,12 @@ public class AlertNotificationService {
                        dispatch_mode AS "dispatchMode", status AS "status",
                        scheduled_for AS "scheduledFor", sent_at AS "sentAt",
                        subject AS "subject", summary AS "summary",
-                       error_message AS "errorMessage", created_at AS "createdAt"
+                       error_message AS "errorMessage", created_at AS "createdAt"%s
                 FROM alert_notifications
                 WHERE organization_id = ?
                 ORDER BY created_at DESC
                 LIMIT ?
-                """,
+                """.formatted(extraCols),
                 organizationId,
                 clamped);
         List<Map<String, Object>> normalized = new ArrayList<>();
@@ -396,6 +606,9 @@ public class AlertNotificationService {
             Map<String, Object> copy = new LinkedHashMap<>(row);
             copy.put("id", String.valueOf(row.get("id")));
             copy.put("eventId", row.get("eventId") == null ? null : String.valueOf(row.get("eventId")));
+            if (!hasCooldown) {
+                copy.put("suppressedCount", 0);
+            }
             normalized.add(copy);
         }
         return normalized;
@@ -518,6 +731,104 @@ public class AlertNotificationService {
         }
     }
 
+    private boolean isEmailInCooldown(UUID organizationId, String cooldownKey, Instant now) {
+        Instant cutoff = now.minus(cooldownMinutes, ChronoUnit.MINUTES);
+        Integer count = jdbc.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM alert_notifications
+                WHERE organization_id = ?
+                  AND cooldown_key = ?
+                  AND channel = 'EMAIL'
+                  AND status IN ('PENDING', 'SENT', 'SIMULATED')
+                  AND created_at >= ?
+                """,
+                Integer.class,
+                organizationId,
+                cooldownKey,
+                Timestamp.from(cutoff));
+        return count != null && count > 0;
+    }
+
+    private int countSuppressedSinceLastSent(UUID organizationId, String cooldownKey) {
+        List<Timestamp> lastSentRows = jdbc.query(
+                """
+                SELECT MAX(created_at) AS latest
+                FROM alert_notifications
+                WHERE organization_id = ?
+                  AND cooldown_key = ?
+                  AND channel = 'EMAIL'
+                  AND status IN ('SENT', 'SIMULATED')
+                """,
+                (rs, rowNum) -> rs.getTimestamp("latest"),
+                organizationId,
+                cooldownKey);
+        Timestamp lastSent = lastSentRows.isEmpty() || lastSentRows.getFirst() == null
+                ? Timestamp.from(Instant.EPOCH)
+                : lastSentRows.getFirst();
+        Integer suppressed = jdbc.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM alert_notifications
+                WHERE organization_id = ?
+                  AND cooldown_key = ?
+                  AND channel = 'EMAIL'
+                  AND status = 'SUPPRESSED'
+                  AND created_at >= ?
+                """,
+                Integer.class,
+                organizationId,
+                cooldownKey,
+                lastSent);
+        return suppressed == null ? 0 : suppressed;
+    }
+
+    private void insertSuppressedNotification(
+            boolean postgres,
+            UUID organizationId,
+            UUID eventId,
+            String threatClass,
+            String riskBand,
+            BigDecimal riskScore,
+            String recipient,
+            String dispatchMode,
+            Instant scheduledFor,
+            String subject,
+            String summary,
+            String cooldownKey) {
+        UUID id = UUID.randomUUID();
+        String note = "Suppressed by " + cooldownMinutes + "m email cooldown";
+        String baseSql = """
+                INSERT INTO alert_notifications (
+                    id, organization_id, event_id, threat_class, risk_band, risk_score,
+                    channel, recipient, dispatch_mode, status, scheduled_for, subject, summary,
+                    error_message, cooldown_key, suppressed_count, created_at
+                )
+                SELECT ?, ?, ?, ?, ?, ?, 'EMAIL', ?, ?, 'SUPPRESSED', ?, ?, ?, ?, ?, 0, ?
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM alert_notifications WHERE event_id = ? AND channel = 'EMAIL'
+                )
+                """;
+        String sql = postgres ? baseSql + " ON CONFLICT (event_id, channel) DO NOTHING" : baseSql;
+        jdbc.update(
+                sql,
+                id,
+                organizationId,
+                eventId,
+                threatClass,
+                riskBand,
+                riskScore,
+                recipient,
+                dispatchMode,
+                Timestamp.from(scheduledFor),
+                truncate(subject, 250),
+                truncate(summary, 950),
+                truncate(note, 450),
+                cooldownKey,
+                Timestamp.from(Instant.now()),
+                eventId);
+    }
+
     private void insertPendingNotification(
             boolean postgres,
             UUID organizationId,
@@ -530,8 +841,44 @@ public class AlertNotificationService {
             String dispatchMode,
             Instant scheduledFor,
             String subject,
-            String summary) {
+            String summary,
+            String cooldownKey,
+            int suppressedCount) {
         UUID id = UUID.randomUUID();
+        if (hasCooldownColumns()) {
+            String baseSql = """
+                    INSERT INTO alert_notifications (
+                        id, organization_id, event_id, threat_class, risk_band, risk_score,
+                        channel, recipient, dispatch_mode, status, scheduled_for, subject, summary,
+                        cooldown_key, suppressed_count, created_at
+                    )
+                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM alert_notifications WHERE event_id = ? AND channel = ?
+                    )
+                    """;
+            String sql = postgres ? baseSql + " ON CONFLICT (event_id, channel) DO NOTHING" : baseSql;
+            jdbc.update(
+                    sql,
+                    id,
+                    organizationId,
+                    eventId,
+                    threatClass,
+                    riskBand,
+                    riskScore,
+                    channel,
+                    recipient,
+                    dispatchMode,
+                    Timestamp.from(scheduledFor),
+                    truncate(subject, 250),
+                    truncate(summary, 950),
+                    cooldownKey,
+                    suppressedCount,
+                    Timestamp.from(Instant.now()),
+                    eventId,
+                    channel);
+            return;
+        }
         String baseSql = """
                 INSERT INTO alert_notifications (
                     id, organization_id, event_id, threat_class, risk_band, risk_score,
@@ -560,6 +907,34 @@ public class AlertNotificationService {
                 Timestamp.from(Instant.now()),
                 eventId,
                 channel);
+    }
+
+    private boolean hasCooldownColumns() {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            var meta = connection.getMetaData();
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "alert_notifications", "cooldown_key")) {
+                if (rs.next()) {
+                    return true;
+                }
+            }
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "ALERT_NOTIFICATIONS", "COOLDOWN_KEY")) {
+                return rs.next();
+            }
+        }));
+    }
+
+    private static String cooldownKey(
+            UUID organizationId, String dbUser, String clientAddr, String normalizedQuery) {
+        String user = dbUser == null ? "" : dbUser.strip().toLowerCase(Locale.ROOT);
+        String ip = clientAddr == null ? "" : clientAddr.strip().toLowerCase(Locale.ROOT);
+        String query = BlockedEntityService.normalizeTargetValue("QUERY", normalizedQuery).toLowerCase(Locale.ROOT);
+        String raw = organizationId + "|" + user + "|" + ip + "|" + query;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
     }
 
     private void recordDispatchAudit(

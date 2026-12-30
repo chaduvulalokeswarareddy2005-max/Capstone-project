@@ -50,8 +50,15 @@ def _required(name: str) -> str:
 def _platform_url() -> str:
     value = _required("IDSF_PLATFORM_URL").rstrip("/")
     parsed = urlparse(value)
-    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "host.docker.internal"}:
-        raise RuntimeError("IDSF_PLATFORM_URL must use HTTPS except for localhost development")
+    allow_insecure = os.getenv("IDSF_ALLOW_INSECURE_HTTP", "false").strip().lower() == "true"
+    if (
+        parsed.scheme != "https"
+        and parsed.hostname not in {"localhost", "127.0.0.1", "host.docker.internal"}
+        and not allow_insecure
+    ):
+        raise RuntimeError(
+            "IDSF_PLATFORM_URL must use HTTPS except for localhost/127.0.0.1/host.docker.internal or when IDSF_ALLOW_INSECURE_HTTP=true"
+        )
     if not parsed.netloc:
         raise RuntimeError("IDSF_PLATFORM_URL must be an absolute URL")
     return value
@@ -85,6 +92,8 @@ class EventInput(BaseModel):
     operation_type: str = Field(min_length=1, max_length=32)
     masked_sensitive_values: list[str] = Field(default_factory=list, max_length=32)
     query_evidence: QueryEvidenceInput = Field(default_factory=QueryEvidenceInput)
+    client_addr: str | None = Field(default=None, max_length=64)
+    session_id: str | None = Field(default=None, max_length=128)
 
     @field_validator("event_time")
     @classmethod
@@ -182,7 +191,7 @@ def _save_state(items: dict[str, str]) -> None:
 
 
 def _event_payload(event: EventInput, event_id: str) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "eventId": event_id,
         "eventTime": event.event_time.astimezone(timezone.utc).isoformat(),
         "actor": event.actor,
@@ -201,6 +210,11 @@ def _event_payload(event: EventInput, event_id: str) -> dict[str, Any]:
             "indicators": list(event.query_evidence.indicators),
         },
     }
+    if event.client_addr:
+        payload["clientAddr"] = event.client_addr
+    if event.session_id:
+        payload["sessionId"] = event.session_id
+    return payload
 
 
 def _sensitive_identifiers() -> tuple[str, ...]:
@@ -348,6 +362,8 @@ def _collect_postgres_log(log_path: str, log_format: str) -> int:
                 object_name=parsed.object_name,
                 operation_type=parsed.operation_type,
                 masked_sensitive_values=parsed.masked_sensitive_values,
+                client_addr=parsed.client_addr,
+                session_id=parsed.session_id,
                 query_evidence={
                     "tautology_pattern": parsed.query_evidence.tautology_pattern,
                     "multiple_statements": parsed.query_evidence.multiple_statements,
@@ -530,7 +546,7 @@ def rotate_once(client: httpx.Client, platform: str) -> None:
 def _delivery_loop(stop: threading.Event) -> None:
     try:
         platform = _platform_url()
-        timeout = httpx.Timeout(15.0, connect=5.0)
+        timeout = httpx.Timeout(60.0, connect=5.0)
         with httpx.Client(timeout=timeout) as client:
             while not stop.is_set():
                 try:

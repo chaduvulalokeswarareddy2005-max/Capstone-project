@@ -4,9 +4,11 @@ IDSF is a multi-tenant control-plane foundation for customer-authorized PostgreS
 
 ## Current scope
 
-Phases A–C provide organization/membership isolation, written-authorization attestation, one-time connector enrollment, revocation, outbound heartbeats, and PostgreSQL audit-log collection from an explicitly configured read-only local file mount. The connector does not connect to a PostgreSQL server; customer credentials remain in the customer environment. Only masked, normalized event metadata is sent to IDSF.
+IDSF provides organization/membership isolation, written-authorization attestation, one-time connector enrollment, revocation, outbound heartbeats, PostgreSQL audit-log collection from an explicitly configured read-only local file mount, deterministic 5-class rule evaluation (`rules-v1`), weighted 0–1 risk scoring, alert dispatching (email via Nodemailer SMTP with per-pattern cooldown), control-plane response policies & blocklists, and login IP rate-limiting/lockout on IDSF's own portal.
 
-Only PostgreSQL is in scope. No other database type is currently supported. Events contain normalized actor/database/object/operation metadata and query shape, not raw query text or values. IDSF does not execute submitted queries or perform enforcement actions.
+Only PostgreSQL is in scope. Events contain normalized actor/database/object/operation metadata and query shape, not raw query text (`raw_query_collection_enabled = FALSE` enforced in the database). **Automatic blocks and responses (`BLOCK_QUERY`, `RESTRICT_SESSION`, `ROLL_BACK_TRANSACTION`) are IDSF control-plane decisions ("Applied in IDSF": blocklist entries, dashboard flags, emails, and generated `pg_hba` / `ALTER ROLE ... NOLOGIN` rules) — the connector is read-only and nothing is terminated inside PostgreSQL.** The only active enforcement is **`HTTP 403`** on IDSF's own authentication endpoints (`/api/auth/login`, `/api/organizations/register`, `/api/auth/mfa/**`) for blocked IPs.
+
+**Isolation Forest (`ml-service/`), QUBO formulation, and QAOA prioritization (`QaoaClient`) are research-pipeline only and are not part of the running platform** (`/api/health` reports `modelInferenceEnabled=false` and `qaoaAvailable=false`).
 
 ## Repository
 
@@ -19,7 +21,7 @@ infra/                   Local control-plane Compose stack
 docs/architecture/       Architecture and data-flow design
 docs/security/            Threat model and privacy/retention policy
 docs/operations/          Incident response and customer/operator guides
-ml-service/              Earlier experimental service; not included in the tenant-aware monitoring stack
+ml-service/              Standalone experimental service (not connected to the running stack)
 ```
 
 ## Safety and security controls
@@ -28,8 +30,11 @@ ml-service/              Earlier experimental service; not included in the tenan
 - Connector credentials are random, stored centrally only as SHA-256 hashes, and can be rotated or revoked.
 - Enrollment tokens are one-time, short-lived, and stored as hashes.
 - Connector state, log cursor, deduplication index, and durable event queue remain in the customer environment.
-- PostgreSQL log files are read only from an explicitly configured local mount. Raw-query collection is disabled; literals are masked before the durable event queue and before any outbound request.
-- Query execution and enforcement are disabled; enforcement setting changes are rejected.
+- PostgreSQL log files are read only from an explicitly configured local mount. Raw-query collection is permanently disabled (`CHECK (raw_query_collection_enabled = FALSE)`); literals are masked before queueing and outbound delivery.
+- Connector transport requires HTTPS for non-localhost URLs unless `IDSF_ALLOW_INSECURE_HTTP=true` is explicitly set.
+- Automatic query/user/IP blocks and `BLOCK_QUERY` / `RESTRICT_SESSION` / `ROLL_BACK_TRANSACTION` responses are recorded in the IDSF control plane (`Applied in IDSF`) and generate `pg_hba.conf` / `ALTER ROLE ... NOLOGIN` rules; nothing is executed or terminated inside PostgreSQL.
+- Portal authentication uses `request.getRemoteAddr()` unless the direct peer matches `IDSF_TRUSTED_PROXIES` (in which case the right-most untrusted `X-Forwarded-For` IP is used). Repeated login failures (`>= 3`) create a temporary auto-expiring IP block (`IDSF_LOGIN_BLOCK_MINUTES`, default 15m), excluding loopback/`IDSF_PORTAL_BLOCK_EXEMPT_CIDRS` (note: on Docker Desktop, host traffic may arrive from the Docker bridge gateway IP). Blocked IPs receive `HTTP 403` on IDSF's own login/registration/MFA endpoints.
+- Email alerts honor a configurable cooldown (`IDSF_ALERT_COOLDOWN_MINUTES`, default 5m) per `(organization, db_user, ip, query pattern)` and log suppressed duplicates with status `SUPPRESSED`.
 - Passwords and connector tokens are not logged. Event inputs reject raw literals, email-like values, and non-redacted sensitive-value fields.
 
 ## Local control plane
@@ -56,7 +61,7 @@ The Compose stack is for local development. The control-plane database is bound 
 | API health | http://localhost:8080/api/health |
 | Control-plane PostgreSQL | 127.0.0.1:5432 |
 
-Use **Register an organization** on the login screen to create the first owner account. There are no pre-provisioned demo users. Passwords must be at least 14 characters. New organizations default to 365 days of retention. Cleanup is disabled by default; enabling it requires `IDSF_RETENTION_ENFORCEMENT_ENABLED=true`, while `IDSF_RETENTION_DRY_RUN=true` continues to prevent deletions. Existing PostgreSQL volumes do not receive Docker init scripts again; apply each unapplied migration, including [V2__tenant_connector_foundation.sql](database/migrations/V2__tenant_connector_foundation.sql), [V3__authentication_hardening.sql](database/migrations/V3__authentication_hardening.sql), [V4__postgres_audit_monitoring.sql](database/migrations/V4__postgres_audit_monitoring.sql), [V5__organization_retention_enforcement.sql](database/migrations/V5__organization_retention_enforcement.sql), [V6__connector_events_to_monitored_events.sql](database/migrations/V6__connector_events_to_monitored_events.sql), [V7__deterministic_event_evaluation.sql](database/migrations/V7__deterministic_event_evaluation.sql), [V8__explicit_insufficient_evidence.sql](database/migrations/V8__explicit_insufficient_evidence.sql), and [V9__query_threat_indicators.sql](database/migrations/V9__query_threat_indicators.sql), through your normal migration process when upgrading.
+Use **Register an organization** on the login screen to create the first owner account. There are no pre-provisioned demo users. Passwords must be at least 14 characters. New organizations default to 365 days of retention. Cleanup is disabled by default; enabling it requires `IDSF_RETENTION_ENFORCEMENT_ENABLED=true`, while `IDSF_RETENTION_DRY_RUN=true` continues to prevent deletions. Existing PostgreSQL volumes do not receive Docker init scripts again; apply each unapplied migration (`V2` through [V12__hardening_and_alert_cooldown.sql](database/migrations/V12__hardening_and_alert_cooldown.sql)) through your normal migration process when upgrading. Verify all migrations are mounted in [infra/docker-compose.yml](infra/docker-compose.yml) with `scripts/check-migrations-mounted.sh`.
 
 ## Customer connector
 

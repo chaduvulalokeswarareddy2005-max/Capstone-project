@@ -14,6 +14,22 @@ vi.mock("../auth/AuthContext", () => ({
 
 vi.mock("../api/client", () => ({ api: apiMock }));
 
+const defaultPolicy = {
+  organizationId: "org-one",
+  autoResponseEnabled: true,
+  autoBlockSqlInjection: true,
+  autoBlockNosqlInjection: true,
+  autoRollbackPrivilegeAbuse: true,
+  autoBlockAbnormalHigh: true,
+  queryRepeatThreshold: 2,
+  userRepeatThreshold: 3,
+  ipRepeatThreshold: 3,
+  windowMinutes: 15,
+  updatedBy: null,
+  updatedAt: null,
+  recentActions: [],
+};
+
 const defaultSettings = {
   organizationId: "org-one",
   configured: false,
@@ -33,8 +49,9 @@ beforeEach(() => {
   apiMock.mockReset();
   apiMock.mockImplementation((path: string) => {
     if (path.includes("/alert-notifications")) return Promise.resolve([]);
+    if (path.endsWith("/response-policy")) return Promise.resolve(defaultPolicy);
     if (path.endsWith("/blocklist")) {
-      return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [] });
+      return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [], queryBlockRules: [] });
     }
     return Promise.resolve(defaultSettings);
   });
@@ -52,7 +69,8 @@ test("requires mandatory email and mobile when SMS/WhatsApp is enabled, and save
       });
     }
     if (path.includes("/alert-notifications")) return Promise.resolve([]);
-    if (path.endsWith("/blocklist")) return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [] });
+    if (path.endsWith("/response-policy")) return Promise.resolve(defaultPolicy);
+    if (path.endsWith("/blocklist")) return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [], queryBlockRules: [] });
     return Promise.resolve(defaultSettings);
   });
 
@@ -100,7 +118,8 @@ test("allows admin to optionally block a user and generates rules", async () => 
       });
     }
     if (path.includes("/alert-notifications")) return Promise.resolve([]);
-    if (path.endsWith("/blocklist")) return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [] });
+    if (path.endsWith("/response-policy")) return Promise.resolve(defaultPolicy);
+    if (path.endsWith("/blocklist")) return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [], queryBlockRules: [] });
     return Promise.resolve(defaultSettings);
   });
 
@@ -110,4 +129,76 @@ test("allows admin to optionally block a user and generates rules", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Add block rule" }));
 
   expect(await screen.findByText(/ALTER ROLE "intruder" NOLOGIN;/)).toBeInTheDocument();
+});
+
+test("allows admin to save automatic response policy and unblock auto-blocked entries", async () => {
+  apiMock.mockImplementation((path: string, init?: RequestInit) => {
+    if (path.endsWith("/response-policy") && init?.method === "PUT") {
+      return Promise.resolve({ ...defaultPolicy, userRepeatThreshold: 4 });
+    }
+    if (path.endsWith("/response-policy")) return Promise.resolve(defaultPolicy);
+    if (path.includes("/blocklist/b-auto") && init?.method === "DELETE") {
+      return Promise.resolve({ items: [], pgHbaRules: [], sqlRevokeStatements: [], queryBlockRules: [] });
+    }
+    if (path.endsWith("/blocklist")) {
+      return Promise.resolve({
+        items: [
+          {
+            id: "b-auto",
+            targetType: "IP",
+            targetValue: "10.0.0.5",
+            reason: "Auto-blocked IP after 3 threat detections",
+            blockedBy: "AUTO_RESPONSE",
+            autoBlocked: true,
+            active: true,
+            createdAt: "2026-12-13T10:00:00Z",
+            unblockedAt: null,
+            unblockedBy: null,
+          },
+        ],
+        pgHbaRules: ["host all all 10.0.0.5/32 reject"],
+        sqlRevokeStatements: [],
+        queryBlockRules: [],
+      });
+    }
+    if (path.includes("/alert-notifications")) {
+      return Promise.resolve([
+        {
+          id: "n-suppressed",
+          eventId: "e-1",
+          threatClass: "SQL_INJECTION",
+          riskBand: "CRITICAL",
+          riskScore: 0.78,
+          channel: "EMAIL",
+          recipient: "secops@outlook.com",
+          dispatchMode: "DELAYED",
+          status: "SUPPRESSED",
+          scheduledFor: "2026-12-13T10:00:00Z",
+          sentAt: null,
+          subject: "[IDSF CRITICAL] SQL_INJECTION",
+          summary: null,
+          errorMessage: "Suppressed by 5m email cooldown",
+          suppressedCount: 0,
+          createdAt: "2026-12-13T10:00:00Z",
+        },
+      ]);
+    }
+    return Promise.resolve(defaultSettings);
+  });
+
+  render(<AlertSettingsPage />);
+  const userRepeatInput = await screen.findByLabelText(/block user after threats/i);
+  fireEvent.change(userRepeatInput, { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save response policy" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(/automatic response and repeat-offender blocking policy saved/i);
+
+  expect(screen.getByText("Auto-blocked")).toBeInTheDocument();
+  expect(screen.getByText("SUPPRESSED")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Unblock" }));
+  await waitFor(() => {
+    expect(apiMock).toHaveBeenCalledWith(
+      "/api/organizations/org-one/blocklist/b-auto",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
 });

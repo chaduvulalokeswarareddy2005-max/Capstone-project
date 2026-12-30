@@ -5,7 +5,7 @@ import com.idsf.entity.ThreatClass;
 import java.math.BigDecimal;
 
 /**
- * Graduated recommendations. Phase 1 never executes BLOCK/RESTRICT/ROLLBACK.
+ * Graduated response mapping by threat class and risk score.
  */
 public final class ResponsePolicyEngine {
 
@@ -16,10 +16,10 @@ public final class ResponsePolicyEngine {
         double risk = riskScore.doubleValue();
         return switch (threatClass) {
             case UNKNOWN, BENIGN -> RecommendedAction.MONITOR;
-            case ABNORMAL_QUERY -> risk >= 0.75
+            case ABNORMAL_QUERY -> risk >= 0.70
                     ? RecommendedAction.RESTRICT_SESSION
                     : RecommendedAction.ALERT_ADMINISTRATOR;
-            case NOSQL_INJECTION -> risk >= 0.80
+            case NOSQL_INJECTION -> risk >= 0.70
                     ? RecommendedAction.BLOCK_QUERY
                     : RecommendedAction.ALERT_ADMINISTRATOR;
             case SQL_INJECTION -> RecommendedAction.BLOCK_QUERY;
@@ -34,8 +34,6 @@ public final class ResponsePolicyEngine {
             return "Recommendation-only mode. Action " + action
                     + " is advisory; no live session, query, or transaction will be changed.";
         }
-        return "Administrator enabled enforcement in settings, but Phase 1 actuators are not wired. "
-                + action
-                + " remains a recommendation and will not be executed.";
+        return "Automatic response active. Applied " + action + " in IDSF based on threat class and risk policy.";
     }
 }

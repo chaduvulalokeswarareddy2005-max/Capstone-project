@@ -21,6 +21,8 @@ services:
       - ../database/migrations/V8__explicit_insufficient_evidence.sql:/docker-entrypoint-initdb.d/08_explicit_insufficient_evidence.sql:ro
       - ../database/migrations/V9__query_threat_indicators.sql:/docker-entrypoint-initdb.d/09_query_threat_indicators.sql:ro
       - ../database/migrations/V10__alerts_notifications_and_blocklist.sql:/docker-entrypoint-initdb.d/10_alerts_notifications_and_blocklist.sql:ro
+      - ../database/migrations/V11__automatic_response_and_escalation.sql:/docker-entrypoint-initdb.d/11_automatic_response_and_escalation.sql:ro
+      - ../database/migrations/V12__hardening_and_alert_cooldown.sql:/docker-entrypoint-initdb.d/12_hardening_and_alert_cooldown.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-idsf} -d ${POSTGRES_DB:-idsf}"]
       interval: 5s
@@ -58,6 +60,10 @@ services:
       IDSF_ALERT_TWILIO_AUTH_TOKEN: ${IDSF_ALERT_TWILIO_AUTH_TOKEN:-}
       IDSF_ALERT_TWILIO_SMS_FROM: ${IDSF_ALERT_TWILIO_SMS_FROM:-}
       IDSF_ALERT_TWILIO_WHATSAPP_FROM: ${IDSF_ALERT_TWILIO_WHATSAPP_FROM:-}
+      IDSF_TRUSTED_PROXIES: ${IDSF_TRUSTED_PROXIES:-}
+      IDSF_LOGIN_BLOCK_MINUTES: ${IDSF_LOGIN_BLOCK_MINUTES:-15}
+      IDSF_PORTAL_BLOCK_EXEMPT_CIDRS: ${IDSF_PORTAL_BLOCK_EXEMPT_CIDRS:-127.0.0.0/8,::1}
+      IDSF_ALERT_COOLDOWN_MINUTES: ${IDSF_ALERT_COOLDOWN_MINUTES:-5}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     depends_on:

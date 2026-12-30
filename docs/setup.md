@@ -23,9 +23,9 @@ docker compose -f infra/docker-compose.yml --env-file .env up --build
 
 This local-only stack starts PostgreSQL, the Spring API, and the dashboard. It does not start a monitored database or simulate real customer traffic. Register an organization using the dashboard.
 
-The database container runs migrations on first initialization only. Existing volumes require each unapplied migration, including V2, V3, [V4__postgres_audit_monitoring.sql](../database/migrations/V4__postgres_audit_monitoring.sql), [V5__organization_retention_enforcement.sql](../database/migrations/V5__organization_retention_enforcement.sql), [V6__connector_events_to_monitored_events.sql](../database/migrations/V6__connector_events_to_monitored_events.sql), [V7__deterministic_event_evaluation.sql](../database/migrations/V7__deterministic_event_evaluation.sql), [V8__explicit_insufficient_evidence.sql](../database/migrations/V8__explicit_insufficient_evidence.sql), and [V9__query_threat_indicators.sql](../database/migrations/V9__query_threat_indicators.sql), to be applied with the operator's migration procedure.
+The database container runs migrations on first initialization only. Existing volumes require each unapplied migration (`V2` through [V12__hardening_and_alert_cooldown.sql](../database/migrations/V12__hardening_and_alert_cooldown.sql)) to be applied manually. Verify Compose mounts with `scripts/check-migrations-mounted.sh`.
 
-Login and organization registration are rate-limited per source address using short-lived keyed hashes. Configure trusted reverse-proxy address handling at the deployment edge; IDSF does not trust caller-supplied forwarding headers. Human sessions are signed JWTs in HttpOnly, SameSite=Strict cookies, and the frontend sends credentialed requests only to configured CORS origins. Organization owners and admins must enroll an authenticator-app TOTP before accessing tenant APIs. The encrypted MFA seed uses `MFA_ENCRYPTION_KEY`; back it up securely because losing it prevents existing MFA accounts from authenticating.
+Login and organization registration are rate-limited per resolved source IP (`ClientIpResolver`). By default (`IDSF_TRUSTED_PROXIES` empty), `X-Forwarded-For` and `X-Real-IP` are ignored and `request.getRemoteAddr()` is used; when the direct peer matches `IDSF_TRUSTED_PROXIES`, the right-most untrusted `X-Forwarded-For` IP is used. Repeated failed portal logins (`>= 3`) create a temporary auto-expiring IP block (`IDSF_LOGIN_BLOCK_MINUTES=15`, returning `HTTP 403` on IDSF auth endpoints with expiry timestamp), never blocking loopback or `IDSF_PORTAL_BLOCK_EXEMPT_CIDRS` (default `127.0.0.0/8,::1`; note that on Docker Desktop host requests may appear from the Docker gateway IP). Human sessions are signed JWTs in HttpOnly, SameSite=Strict cookies, and the frontend sends credentialed requests only to configured CORS origins. Organization owners and admins must enroll an authenticator-app TOTP before accessing tenant APIs. The encrypted MFA seed uses `MFA_ENCRYPTION_KEY`; back it up securely because losing it prevents existing MFA accounts from authenticating.
 
 Organization retention defaults to 365 days and owners/admins may select 30–365 days. The scheduled job is disabled unless `IDSF_RETENTION_ENFORCEMENT_ENABLED=true`; `IDSF_RETENTION_DRY_RUN=true` (default) reports counts without deleting. Preview and legal-hold controls are in **Organization Settings → Data Retention**. A legal hold always pauses deletion.
 
@@ -38,7 +38,7 @@ cd backend
 mvn spring-boot:run
 ```
 
-The earlier ML experiment is not part of this tenant-aware stack; do not send customer event metadata to it.
+`ml-service/` (Isolation Forest), QUBO, and QAOA are standalone research-pipeline experiments and are **not** connected to the running stack; do not send customer event metadata to `ml-service/`. Automatic blocks and `BLOCK_QUERY` / `RESTRICT_SESSION` / `ROLL_BACK_TRANSACTION` responses are recorded in the IDSF control plane only — nothing is executed or terminated inside PostgreSQL.
 
 For frontend development:
 

@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { DEMO_MODE } from "../api/client";
+import { api, DEMO_MODE, type ResponsePolicy } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { Icon } from "./ui";
 
@@ -15,6 +16,26 @@ const NAV = [
 
 export function Layout() {
   const { user, organizations, activeOrganizationId, organizationError, logout, switchOrganization } = useAuth();
+  const [autoResponseActive, setAutoResponseActive] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeOrganizationId) {
+      setAutoResponseActive(false);
+      return;
+    }
+    void api<ResponsePolicy>(`/api/organizations/${activeOrganizationId}/response-policy`)
+      .then((policy) => {
+        if (!cancelled) setAutoResponseActive(Boolean(policy?.autoResponseEnabled));
+      })
+      .catch(() => {
+        if (!cancelled) setAutoResponseActive(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrganizationId]);
+
   const initials = (user?.username ?? "?").slice(0, 2).toUpperCase();
   return (
     <div className="shell">
@@ -32,8 +53,14 @@ export function Layout() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <span className="chip" title="IDSF analyses normalized, masked audit metadata and recommends actions. It does not execute queries or enforce blocks.">
-            <Icon name="check" size={14} /> Advisory mode
+          <span
+            className={`chip ${autoResponseActive ? "ok" : ""}`}
+            title={autoResponseActive
+              ? "Automatic class- and risk-based response and repeat-offender blocking are enabled for this organization."
+              : "IDSF analyses normalized, masked audit metadata and recommends actions without auto-blocking."}
+          >
+            <Icon name={autoResponseActive ? "shield" : "check"} size={14} />{" "}
+            {autoResponseActive ? "Auto-response active" : "Advisory mode"}
           </span>
         </div>
       </aside>

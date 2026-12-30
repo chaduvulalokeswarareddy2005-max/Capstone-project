@@ -41,6 +41,18 @@ public class BlockedEntity {
     @Column(name = "unblocked_by", length = 64)
     private String unblockedBy;
 
+    @Column(name = "auto_blocked", nullable = false)
+    private boolean autoBlocked = false;
+
+    @Column(name = "trigger_count", nullable = false)
+    private int triggerCount = 1;
+
+    @Column(name = "source_event_id")
+    private UUID sourceEventId;
+
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
     public UUID getId() {
         return id;
     }
@@ -119,5 +131,37 @@ public class BlockedEntity {
 
     public void setUnblockedBy(String unblockedBy) {
         this.unblockedBy = unblockedBy;
+    }
+
+    public boolean isAutoBlocked() {
+        return autoBlocked;
+    }
+
+    public void setAutoBlocked(boolean autoBlocked) {
+        this.autoBlocked = autoBlocked;
+    }
+
+    public int getTriggerCount() {
+        return triggerCount;
+    }
+
+    public void setTriggerCount(int triggerCount) {
+        this.triggerCount = triggerCount;
+    }
+
+    public UUID getSourceEventId() {
+        return sourceEventId;
+    }
+
+    public void setSourceEventId(UUID sourceEventId) {
+        this.sourceEventId = sourceEventId;
+    }
+
+    public Instant getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(Instant expiresAt) {
+        this.expiresAt = expiresAt;
     }
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, type EventDetail } from "../api/client";
+import { api, type BlocklistResponse, type EventDetail } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { BAND_COLOR, BandBadge, ErrorNote, Loading, Meter, PageHeader, ThreatBadge, formatTime, titleCase, useLoad } from "../components/ui";
 
@@ -17,11 +17,17 @@ export function EventDetailPage() {
   const organization = organizations.find((item) => item.organizationId === activeOrganizationId);
   const isAdmin = organization?.role === "OWNER" || organization?.role === "ADMIN";
   const { data: event, error, loading, reload } = useLoad(() => api<EventDetail>(`/api/events/${id}`), [id]);
+  const { data: blocklist, reload: reloadBlocklist } = useLoad(
+    () => (activeOrganizationId
+      ? api<BlocklistResponse>(`/api/organizations/${activeOrganizationId}/blocklist`).catch(() => null)
+      : Promise.resolve(null)),
+    [activeOrganizationId, id],
+  );
   const [blockMessage, setBlockMessage] = useState("");
   const [blockError, setBlockError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function blockTarget(targetType: "USER" | "IP", targetValue: string) {
+  async function blockTarget(targetType: "USER" | "IP" | "QUERY", targetValue: string) {
     if (!activeOrganizationId || !targetValue) return;
     setBusy(true);
     setBlockError("");
@@ -35,10 +41,31 @@ export function EventDetailPage() {
           reason: `Blocked from event ${event?.detectionRuleId ?? id}`,
         }),
       });
-      setBlockMessage(`${targetType === "USER" ? "User" : "IP"} "${targetValue}" added to organization blocklist.`);
+      setBlockMessage(`${targetType} rule added to organization blocklist.`);
       reload();
+      reloadBlocklist();
     } catch (reason) {
       setBlockError(reason instanceof Error ? reason.message : "Could not add block rule.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unblockTarget(targetType: "USER" | "IP" | "QUERY", targetValue: string) {
+    if (!activeOrganizationId || !targetValue) return;
+    setBusy(true);
+    setBlockError("");
+    setBlockMessage("");
+    try {
+      await api(`/api/organizations/${activeOrganizationId}/blocklist/unblock-target`, {
+        method: "POST",
+        body: JSON.stringify({ targetType, targetValue }),
+      });
+      setBlockMessage(`${targetType} unblocked and recorded in audit trail.`);
+      reload();
+      reloadBlocklist();
+    } catch (reason) {
+      setBlockError(reason instanceof Error ? reason.message : "Could not remove block rule.");
     } finally {
       setBusy(false);
     }
@@ -47,6 +74,11 @@ export function EventDetailPage() {
   if (loading && !event) return <Loading />;
   if (!event) return <ErrorNote message={error || "Event not found or backend unavailable."} />;
 
+  const activeItems = (blocklist?.items ?? []).filter((item) => item.active);
+  const userBlocked = activeItems.some((item) => item.targetType === "USER" && item.targetValue.toLowerCase() === event.dbUser.toLowerCase());
+  const ipBlocked = Boolean(event.clientAddr) && activeItems.some((item) => item.targetType === "IP" && item.targetValue.toLowerCase() === event.clientAddr!.toLowerCase());
+  const normalizedSnippet = event.queryMetadata.trim().replace(/\s+/g, " ").slice(0, 128).toLowerCase();
+  const queryBlocked = Boolean(normalizedSnippet) && activeItems.some((item) => item.targetType === "QUERY" && item.targetValue.toLowerCase() === normalizedSnippet);
   const color = BAND_COLOR[event.riskBand ?? "LOW"] ?? "#5b8cff";
   const pct = Math.round((event.riskScore ?? 0) * 100);
   return (
@@ -87,9 +119,18 @@ export function EventDetailPage() {
 
         <div className="stack">
           <div className="card">
-            <h3>Recommendation</h3>
-            <div className="row"><span className="badge info">{event.recommendedAction ? titleCase(event.recommendedAction) : "None"}</span>
-              <span className="chip">{event.executed ? "Executed" : "Not executed"}</span></div>
+            <h3>Response</h3>
+            <div className="row">
+              <span className={`badge ${event.executed ? "crit" : "info"}`}>
+                {event.recommendedAction ? titleCase(event.recommendedAction) : "None"}
+              </span>
+              <span
+                className={`chip ${event.executed ? "ok" : ""}`}
+                title={event.executed ? "Recorded in the IDSF control plane. Nothing is terminated inside PostgreSQL." : undefined}
+              >
+                {event.executed ? "Applied in IDSF" : "Not applied"}
+              </span>
+            </div>
             <p className="muted" style={{ marginTop: 12 }}>{event.rationale ?? "No rationale available."}</p>
           </div>
           <div className="card">
@@ -118,15 +159,38 @@ export function EventDetailPage() {
           </dl>
           {isAdmin ? (
             <div className="row" style={{ marginTop: 14, gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("USER", event.dbUser)}>
-                Block user ({event.dbUser})
-              </button>
-              {event.clientAddr ? (
-                <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("IP", event.clientAddr!)}>
-                  Block IP ({event.clientAddr})
+              {userBlocked ? (
+                <button type="button" className="ghost small" disabled={busy} onClick={() => void unblockTarget("USER", event.dbUser)}>
+                  Unblock user ({event.dbUser})
                 </button>
+              ) : (
+                <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("USER", event.dbUser)}>
+                  Block user ({event.dbUser})
+                </button>
+              )}
+              {event.clientAddr ? (
+                ipBlocked ? (
+                  <button type="button" className="ghost small" disabled={busy} onClick={() => void unblockTarget("IP", event.clientAddr!)}>
+                    Unblock IP ({event.clientAddr})
+                  </button>
+                ) : (
+                  <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("IP", event.clientAddr!)}>
+                    Block IP ({event.clientAddr})
+                  </button>
+                )
               ) : null}
-              <Link to="/settings/alerts" className="btn ghost small" style={{ textDecoration: "none" }}>Manage blocklist</Link>
+              {event.queryMetadata ? (
+                queryBlocked ? (
+                  <button type="button" className="ghost small" disabled={busy} onClick={() => void unblockTarget("QUERY", event.queryMetadata)}>
+                    Unblock query
+                  </button>
+                ) : (
+                  <button type="button" className="ghost small" disabled={busy} onClick={() => void blockTarget("QUERY", event.queryMetadata)}>
+                    Block query
+                  </button>
+                )
+              ) : null}
+              <Link to="/settings/alerts" className="btn ghost small" style={{ textDecoration: "none" }}>Manage policy &amp; blocklist</Link>
             </div>
           ) : null}
         </div>

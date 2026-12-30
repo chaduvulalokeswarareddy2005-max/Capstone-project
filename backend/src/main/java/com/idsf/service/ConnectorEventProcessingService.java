@@ -20,8 +20,9 @@ public class ConnectorEventProcessingService {
     public void process(UUID sourceEventId, UUID organizationId, UUID databaseId, UUID connectorId) {
         boolean postgres = Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
                 "PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())));
+        boolean hasClientMetadata = hasClientMetadataColumns();
         jdbc.update(
-                insertSql(postgres),
+                insertSql(postgres, hasClientMetadata),
                 UUID.randomUUID(),
                 sourceEventId,
                 organizationId,
@@ -30,7 +31,23 @@ public class ConnectorEventProcessingService {
         evaluationService.evaluate(sourceEventId, organizationId, databaseId, connectorId);
     }
 
-    private @NonNull String insertSql(boolean postgres) {
+    private boolean hasClientMetadataColumns() {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            var meta = connection.getMetaData();
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "connector_events", "client_addr")) {
+                if (rs.next()) {
+                    return true;
+                }
+            }
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "CONNECTOR_EVENTS", "CLIENT_ADDR")) {
+                return rs.next();
+            }
+        }));
+    }
+
+    private @NonNull String insertSql(boolean postgres, boolean hasClientMetadata) {
+        String sessionExpr = hasClientMetadata ? "source.session_id" : "NULL";
+        String clientExpr = hasClientMetadata ? "source.client_addr" : "NULL";
         String sql = """
                 INSERT INTO monitored_events (
                     id, organization_id, source_database, db_user, db_role, session_id, client_addr,
@@ -39,7 +56,7 @@ public class ConnectorEventProcessingService {
                     normalized_query_metadata, query_evidence
                 )
                 SELECT ?, source.organization_id, source.database_name, source.actor, source.db_role,
-                       NULL, NULL, source.object_name, NULL, source.event_time, now(), NULL,
+                       %s, %s, source.object_name, NULL, source.event_time, now(), NULL,
                        source.database_id, source.connector_id, source.id, source.object_type,
                        source.operation_type, source.normalized_query_metadata, source.query_evidence
                 FROM connector_events source
@@ -47,7 +64,7 @@ public class ConnectorEventProcessingService {
                   AND source.organization_id = ?
                   AND source.database_id = ?
                   AND source.connector_id = ?
-                """;
+                """.formatted(sessionExpr, clientExpr);
         if (postgres) {
             return sql + " ON CONFLICT (connector_event_id) DO NOTHING";
         }

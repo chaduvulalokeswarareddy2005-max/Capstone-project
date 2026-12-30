@@ -93,7 +93,11 @@ public class EventQueryService {
 
     private boolean isBlocked(Set<String> blockedKeys, MonitoredEvent event) {
         BlockedEntityService service = blocklist.getIfAvailable();
-        return service != null && service.isBlocked(blockedKeys, event.getDbUser(), event.getClientAddr());
+        return service != null && service.isBlocked(
+                blockedKeys,
+                event.getDbUser(),
+                event.getClientAddr(),
+                event.getNormalizedQueryMetadata());
     }
 
     private static int threatPriority(String threatClass) {

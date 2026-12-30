@@ -263,7 +263,7 @@ class AlertNotificationAndBlocklistTest {
                 });
         assertThat(history.stream().filter(row -> mediumEventId.toString().equals(row.get("eventId"))))
                 .allSatisfy(row -> {
-                    assertThat(row.get("dispatchMode")).isEqualTo("DELAYED_5M");
+                    assertThat(row.get("dispatchMode")).isEqualTo("DELAYED");
                     assertThat(row.get("status")).isEqualTo("PENDING");
                 });
     }

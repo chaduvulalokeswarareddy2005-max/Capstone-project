@@ -4,10 +4,13 @@ import com.idsf.dto.LoginRequest;
 import com.idsf.dto.LoginResponse;
 import com.idsf.entity.AppUser;
 import com.idsf.repository.UserRepository;
+import com.idsf.security.ClientIpResolver;
 import com.idsf.security.JwtService;
 import com.idsf.security.SessionCookieService;
 import com.idsf.security.TotpService;
 import com.idsf.service.AuditService;
+import com.idsf.service.PortalIpSecurityService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -15,6 +18,7 @@ import jakarta.validation.constraints.Size;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
 import java.util.Map;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.Authentication;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,6 +42,8 @@ public class AuthController {
     private final SessionCookieService sessionCookies;
     private final TotpService totpService;
     private final JdbcTemplate jdbc;
+    private final ObjectProvider<PortalIpSecurityService> portalIpSecurity;
+    private final ClientIpResolver clientIpResolver;
 
     public AuthController(
             UserRepository userRepository,
@@ -46,7 +52,9 @@ public class AuthController {
             AuditService auditService,
             SessionCookieService sessionCookies,
             TotpService totpService,
-            JdbcTemplate jdbc) {
+            JdbcTemplate jdbc,
+            ObjectProvider<PortalIpSecurityService> portalIpSecurity,
+            ClientIpResolver clientIpResolver) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
@@ -54,15 +62,21 @@ public class AuthController {
         this.sessionCookies = sessionCookies;
         this.totpService = totpService;
         this.jdbc = jdbc;
+        this.portalIpSecurity = portalIpSecurity;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @PostMapping("/login")
-    public LoginResponse login(@Valid @RequestBody LoginRequest request, HttpServletResponse response) {
-        AppUser user = userRepository
-                .findByUsername(request.username())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
-        if (!user.isEnabled() || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            auditService.record(request.username(), "LOGIN_FAILED", "auth", request.username(), "{}");
+    public LoginResponse login(
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest httpRequest,
+            HttpServletResponse response) {
+        String clientIp = clientIpResolver.resolveClientIp(httpRequest);
+        String ipJson = "{\"clientIp\":\"" + escapeJson(clientIp) + "\"}";
+        AppUser user = userRepository.findByUsername(request.username()).orElse(null);
+        if (user == null || !user.isEnabled() || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            auditService.record(request.username(), "LOGIN_FAILED", "auth", request.username(), ipJson);
+            portalIpSecurity.ifAvailable(service -> service.recordFailedAttempt(request.username(), clientIp, "Invalid credentials"));
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
         if (user.isMfaEnabled()) {
@@ -72,7 +86,8 @@ public class AuthController {
                     Instant.now(),
                     user.getMfaLastUsedStep());
             if (acceptedStep == null) {
-                auditService.record(request.username(), "LOGIN_FAILED", "auth", request.username(), "{}");
+                auditService.record(request.username(), "LOGIN_FAILED", "auth", request.username(), ipJson);
+                portalIpSecurity.ifAvailable(service -> service.recordFailedAttempt(request.username(), clientIp, "Invalid MFA code"));
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
             }
             user.setMfaLastUsedStep(acceptedStep);
@@ -80,7 +95,8 @@ public class AuthController {
         }
         boolean setupRequired = mfaSetupRequired(user.getUsername(), user.isMfaEnabled());
         sessionCookies.issue(response, jwtService.issue(user.getId(), user.getUsername(), user.getRole()));
-        auditService.record(user.getUsername(), "LOGIN_SUCCESS", "auth", user.getId().toString(), "{}");
+        auditService.record(user.getUsername(), "LOGIN_SUCCESS", "auth", user.getId().toString(), ipJson);
+        portalIpSecurity.ifAvailable(service -> service.recordLoginSuccess(user.getUsername(), clientIp));
         return new LoginResponse(user.getUsername(), user.getRole().name(), setupRequired);
     }
 
@@ -169,6 +185,10 @@ public class AuthController {
                 Boolean.class,
                 username);
         return Boolean.TRUE.equals(required);
+    }
+
+    private static String escapeJson(String value) {
+        return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     public record MfaEnrollmentRequest(@NotBlank @Size(max = 256) String password) {}

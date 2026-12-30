@@ -27,14 +27,17 @@ public class CanonicalEventEvaluationService {
     private final JdbcTemplate jdbc;
     private final DeterministicEventEvaluator evaluator;
     private final ObjectProvider<AlertNotificationService> alertNotifications;
+    private final ObjectProvider<AutoResponseService> autoResponseService;
 
     public CanonicalEventEvaluationService(
             JdbcTemplate jdbc,
             DeterministicEventEvaluator evaluator,
-            ObjectProvider<AlertNotificationService> alertNotifications) {
+            ObjectProvider<AlertNotificationService> alertNotifications,
+            ObjectProvider<AutoResponseService> autoResponseService) {
         this.jdbc = jdbc;
         this.evaluator = evaluator;
         this.alertNotifications = alertNotifications;
+        this.autoResponseService = autoResponseService;
     }
 
     @Transactional
@@ -123,14 +126,33 @@ public class CanonicalEventEvaluationService {
                 event.id(),
                 EVALUATION_VERSION);
 
-        String decisionRationale = rationale(evaluation);
+        AutoResponseService autoResponse = autoResponseService.getIfAvailable();
+        AutoResponseService.ResponseOutcome outcome = autoResponse == null
+                ? new AutoResponseService.ResponseOutcome(
+                        false,
+                        false,
+                        evaluation.recommendedAction(),
+                        rationale(evaluation),
+                        false,
+                        List.of())
+                : autoResponse.applyPolicy(
+                        organizationId,
+                        event.id(),
+                        event.dbUser(),
+                        event.clientAddr(),
+                        event.normalizedQueryMetadata(),
+                        evaluation);
+
+        String decisionRationale = outcome.rationale();
         UUID responseId = stableId("response", event.id());
         jdbc.update(
                 responseInsertSql(postgres),
                 responseId,
                 event.id(),
                 persistedRiskId,
-                evaluation.recommendedAction().name(),
+                outcome.actionTaken().name(),
+                outcome.enforcementEnabled(),
+                outcome.executed(),
                 decisionRationale,
                 Timestamp.from(Instant.now()),
                 EVALUATION_VERSION,
@@ -147,7 +169,8 @@ public class CanonicalEventEvaluationService {
                 event.operationType(),
                 event.normalizedQueryMetadata(),
                 decisionRationale,
-                evaluation));
+                evaluation,
+                outcome));
     }
 
     private @NonNull String detectionInsertSql(boolean postgres) {
@@ -190,7 +213,7 @@ public class CanonicalEventEvaluationService {
                     id, event_id, risk_id, recommended_action, enforcement_enabled, executed,
                     rationale, created_at, evaluation_version
                 )
-                SELECT ?, ?, ?, ?, FALSE, FALSE, ?, ?, ?
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE NOT EXISTS (
                     SELECT 1 FROM response_decisions WHERE event_id = ? AND evaluation_version = ?
                 )

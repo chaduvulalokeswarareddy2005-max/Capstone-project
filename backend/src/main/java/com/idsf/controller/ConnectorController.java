@@ -196,6 +196,7 @@ public class ConnectorController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At most 500 events may be sent per batch");
         }
         boolean postgres = request.events().isEmpty() || isPostgresql();
+        boolean hasClientMetadata = !request.events().isEmpty() && hasClientMetadataColumns();
         for (ConnectorEvent event : request.events()) {
             try {
                 validateEvent(event);
@@ -204,23 +205,45 @@ public class ConnectorController {
                 throw error;
             }
             try {
-                jdbc.update(
-                        eventInsertSql(postgres),
-                        event.eventId(),
-                        connector.organizationId(),
-                        connector.databaseId(),
-                        connector.id(),
-                        Timestamp.from(event.eventTime()),
-                        event.normalizedQueryMetadata(),
-                        event.dbRole(),
-                        jsonArray(event.maskedSensitiveValues()),
-                        event.actor(),
-                        event.databaseName(),
-                        event.objectType(),
-                        event.objectName(),
-                        event.operationType(),
-                        event.queryEvidence().indicatorCodes(),
-                        event.eventId());
+                if (hasClientMetadata) {
+                    jdbc.update(
+                            eventInsertWithClientSql(postgres),
+                            event.eventId(),
+                            connector.organizationId(),
+                            connector.databaseId(),
+                            connector.id(),
+                            Timestamp.from(event.eventTime()),
+                            event.normalizedQueryMetadata(),
+                            event.dbRole(),
+                            jsonArray(event.maskedSensitiveValues()),
+                            event.actor(),
+                            event.databaseName(),
+                            event.objectType(),
+                            event.objectName(),
+                            event.operationType(),
+                            event.queryEvidence().indicatorCodes(),
+                            sanitizeClientAddr(event.clientAddr()),
+                            sanitizeSessionId(event.sessionId()),
+                            event.eventId());
+                } else {
+                    jdbc.update(
+                            eventInsertSql(postgres),
+                            event.eventId(),
+                            connector.organizationId(),
+                            connector.databaseId(),
+                            connector.id(),
+                            Timestamp.from(event.eventTime()),
+                            event.normalizedQueryMetadata(),
+                            event.dbRole(),
+                            jsonArray(event.maskedSensitiveValues()),
+                            event.actor(),
+                            event.databaseName(),
+                            event.objectType(),
+                            event.objectName(),
+                            event.operationType(),
+                            event.queryEvidence().indicatorCodes(),
+                            event.eventId());
+                }
                 eventProcessing.process(
                         event.eventId(),
                         connector.organizationId(),
@@ -313,9 +336,47 @@ public class ConnectorController {
                 RAW_LITERAL.matcher(value).find() || EMAIL.matcher(value).find() || LONG_VALUE.matcher(value).find())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Event metadata contains an unmasked value");
         }
+        if (event.clientAddr() != null && !event.clientAddr().isBlank()
+                && !event.clientAddr().strip().matches("^[A-Za-z0-9.:/_-]{1,64}$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Client address format is invalid");
+        }
+        if (event.sessionId() != null && !event.sessionId().isBlank()
+                && !event.sessionId().strip().matches("^[A-Za-z0-9._:-]{1,128}$")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Session identifier format is invalid");
+        }
         if (event.maskedSensitiveValues().stream().anyMatch(value -> !"[REDACTED]".equals(value))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Sensitive values must use the [REDACTED] marker");
         }
+    }
+
+    private static String sanitizeClientAddr(String clientAddr) {
+        if (clientAddr == null) {
+            return null;
+        }
+        String stripped = clientAddr.strip();
+        return stripped.isEmpty() || "[local]".equals(stripped) ? null : stripped;
+    }
+
+    private static String sanitizeSessionId(String sessionId) {
+        if (sessionId == null) {
+            return null;
+        }
+        String stripped = sessionId.strip();
+        return stripped.isEmpty() ? null : stripped;
+    }
+
+    private boolean hasClientMetadataColumns() {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            var meta = connection.getMetaData();
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "connector_events", "client_addr")) {
+                if (rs.next()) {
+                    return true;
+                }
+            }
+            try (var rs = meta.getColumns(connection.getCatalog(), null, "CONNECTOR_EVENTS", "CLIENT_ADDR")) {
+                return rs.next();
+            }
+        }));
     }
 
     private boolean isPostgresql() {
@@ -342,6 +403,31 @@ public class ConnectorController {
                      normalized_query_metadata, db_role, masked_values, actor, database_name,
                      object_type, object_name, operation_type, query_evidence)
                 SELECT ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM connector_events WHERE id = ?)
+                """;
+        }
+        return sql;
+    }
+
+    private @NonNull String eventInsertWithClientSql(boolean postgres) {
+        String sql;
+        if (postgres) {
+            sql = """
+                    INSERT INTO connector_events
+                        (id, organization_id, database_id, connector_id, event_time,
+                         normalized_query_metadata, db_role, masked_values, actor, database_name,
+                         object_type, object_name, operation_type, query_evidence, client_addr, session_id)
+                    SELECT ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?
+                    WHERE NOT EXISTS (SELECT 1 FROM connector_events WHERE id = ?)
+                    ON CONFLICT (id) DO NOTHING
+                    """;
+        } else {
+            sql = """
+                INSERT INTO connector_events
+                    (id, organization_id, database_id, connector_id, event_time,
+                     normalized_query_metadata, db_role, masked_values, actor, database_name,
+                     object_type, object_name, operation_type, query_evidence, client_addr, session_id)
+                SELECT ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM connector_events WHERE id = ?)
                 """;
         }
@@ -416,12 +502,42 @@ public record QueryEvidence(
         @NotBlank @Size(max = 256) String objectName,
         @NotBlank @Size(max = 32) String operationType,
         @NotNull @Size(max = 32) List<@NotBlank @Size(max = 32) String> maskedSensitiveValues,
-        QueryEvidence queryEvidence) {
+        QueryEvidence queryEvidence,
+        @Size(max = 64) String clientAddr,
+        @Size(max = 128) String sessionId) {
 
     public ConnectorEvent {
         if (queryEvidence == null) {
             queryEvidence = new QueryEvidence(false, false, false, false, List.of());
         }
+    }
+
+    public ConnectorEvent(
+            UUID eventId,
+            Instant eventTime,
+            String normalizedQueryMetadata,
+            String actor,
+            String databaseName,
+            String dbRole,
+            String objectType,
+            String objectName,
+            String operationType,
+            List<String> maskedSensitiveValues,
+            QueryEvidence queryEvidence) {
+        this(
+                eventId,
+                eventTime,
+                normalizedQueryMetadata,
+                actor,
+                databaseName,
+                dbRole,
+                objectType,
+                objectName,
+                operationType,
+                maskedSensitiveValues,
+                queryEvidence,
+                null,
+                null);
     }
 }
 }
